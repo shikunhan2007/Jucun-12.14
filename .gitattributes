@@ -1,0 +1,3 @@
+app/src/main/assets/qwen3-1.7b.gguf filter=lfs diff=lfs merge=lfs -text
+app/src/main/assets/bge/model.onnx filter=lfs diff=lfs merge=lfs -text
+app/src/main/assets/bge_en/model.onnx filter=lfs diff=lfs merge=lfs -text
