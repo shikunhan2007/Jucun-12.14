@@ -15,7 +15,9 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 
 class FileTreeScanner(private val context: Context) {
-    internal suspend fun enumerate(trees: List<Uri>, report: suspend (String) -> Unit): Pair<List<FileInfo>,Int> {
+    internal suspend fun enumerate(trees: List<Uri>, report: suspend (String) -> Unit) = enumerate(trees, emptySet(), report)
+
+    internal suspend fun enumerate(trees: List<Uri>, ignored: Set<String>, report: suspend (String) -> Unit): Pair<List<FileInfo>,Int> {
         require(trees.isNotEmpty()) { "请先添加可读取的目录" }
         val docs = SafDocuments(context)
         val job = currentCoroutineContext().job
@@ -31,7 +33,7 @@ class FileTreeScanner(private val context: Context) {
                 job.ensureActive()
                 val uri = child.uri.toString()
                 val key = identity(uri)
-                if (!visited.add(key)) continue
+                if (key in ignored || !visited.add(key)) continue
                 if (child.mime == Document.MIME_TYPE_DIR) {
                     if (child.name.equals(BIN,true) || key in excluded) continue
                     try { visit(child.uri) }
@@ -53,6 +55,10 @@ class FileTreeScanner(private val context: Context) {
                 val uri = if (tree.scheme == "content" && tree.pathSegments.size == 4 && tree.pathSegments[2] == "document")
                     tree else requireNotNull(docRoot(context,tree)).uri
                 val key = identity(uri.toString())
+                if (ignored.any { root -> key == root || key.startsWith(root.trimEnd('/') + "/") }) {
+                    readable++
+                    continue
+                }
                 if (key in excluded || isBin(uri.toString())) continue
                 if (key in visited) continue
                 visit(uri)
@@ -67,7 +73,7 @@ class FileTreeScanner(private val context: Context) {
 
     internal suspend fun duplicates(trees: List<Uri>, report: suspend (String) -> Unit): DuplicateResult =
         withContext(Dispatchers.IO) {
-            val (entries, skipped) = enumerate(trees,report)
+            val (entries, skipped) = enumerate(trees,report = report)
             val job = currentCoroutineContext().job
             val result = verifyCandidates(entries, report) { file ->
                 job.ensureActive()
@@ -105,9 +111,10 @@ class FileTreeScanner(private val context: Context) {
                 }
                 if (index == 0 || index % 256 == 0 || entries[index-1].classificationStatus != "PENDING") pipeline.prepare(entries.subList(index,minOf(entries.size,index+256)))
                 job.ensureActive()
-                progress(index,skipped,"校验 · ${file.name}",null)
+                val known = pipeline.knownDigest(file)
+                progress(index,skipped,if (known == null) "校验 · ${file.name}" else "复用历史 · ${file.name}",null)
                 val next = try {
-                    val digest = checkNotNull(Sha256Utils.calculateSha256(context,Uri.parse(file.uri)) { job.ensureActive() })
+                    val digest = known ?: checkNotNull(Sha256Utils.calculateSha256(context,Uri.parse(file.uri)) { job.ensureActive() })
                     pipeline.run(file.copy(sha256 = digest)) { stage ->
                         progress(index,skipped,"$stage · ${file.name}",null)
                     }.also { result.add(it) }
@@ -144,6 +151,8 @@ private class Pipeline(
         cachedRows = dao.reusable(files.map { it.uri },version).groupBy { it.uri }
     }
 
+    fun knownDigest(file: FileInfo) = reusableDigest(file, cachedRows[file.uri].orEmpty())
+
     suspend fun run(f: FileInfo, stage: suspend (String) -> Unit): FileInfo {
         val cached = cachedRows[f.uri]?.firstOrNull {
             it.name == f.name && it.sha256 == f.sha256 && f.sha256 != null
@@ -152,7 +161,7 @@ private class Pipeline(
             return f.copy(category = cached.category,subCategory = cached.subCategory,
                 classificationStatus = if (cached.category == "未分类") "NEEDS_REVIEW" else "CLASSIFIED",confidence = if (cached.userConfirmed) 0f else cached.confidence,
                 matchedKeyword = "CACHE",classificationReason = if (cached.userConfirmed) "沿用人工纠正" else
-                    cached.classificationReason ?: "已核验相同内容")
+                    cached.classificationReason ?: "沿用历史分类")
         }
         fun answer(label: String?, via: String, reason: String, score: Float = 0f): FileInfo {
             val rule = label?.let(byLabel::get)

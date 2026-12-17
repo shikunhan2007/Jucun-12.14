@@ -20,6 +20,8 @@ class SafeMovesTest {
     private var writable = true
     private var interrupt = false
     private var unsupported = false
+    private var stagedMove = false
+    private var afterRename = false
     private val docs = object : Documents {
         override fun key(uri: String) = File(uri).canonicalPath
         override fun checkWrite(uri: String) { check(writable) }
@@ -27,10 +29,20 @@ class SafeMovesTest {
         override fun hash(uri: String) = MessageDigest.getInstance("SHA-256").digest(File(uri).readBytes())
             .joinToString("") { "%02x".format(it) }
         override fun bin(parent: String, id: String) = File(parent,"$BIN/$id").apply { mkdirs() }.path
-        override fun move(uri: String, from: String, to: String): String {
+        override fun erase(uri: String,box: String,id: String) {
+            check(File(uri).parentFile == File(temp.root,"$BIN/$id") && File(uri).parent == box)
+            check(File(uri).delete())
+        }
+        override fun staged(uri: String) = stagedMove
+        override fun rename(uri: String,parent: String,name: String): String {
+            val result = Files.move(File(uri).toPath(), File(parent,name).toPath()).toString()
+            if (afterRename) error("provider stopped after rename")
+            return result
+        }
+        override fun move(uri: String, from: String, to: String, targetName: String): String {
             check(!unsupported)
             val f = File(uri)
-            val target = Files.move(f.toPath(),File(to,f.name).toPath()).toString()
+            val target = Files.move(f.toPath(),File(to,targetName).toPath()).toString()
             if (interrupt) error("provider disconnected")
             return target
         }
@@ -133,5 +145,156 @@ class SafeMovesTest {
         writable = true
         app().restore(app().tickets().single())
         assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun collisionRenameAndUndoAfterRestart() {
+        val existing = File(dest,src.name).apply { writeText("preserve") }
+        val out = freeName(src.name) { File(dest,it).exists() }
+        assertEquals("报告 (1).pdf",out)
+        app().send(info(src),"batch",dest.path,targetName=out)
+        assertFalse(src.exists())
+        assertArrayEquals(bytes,File(dest,out).readBytes())
+        val reopened = app()
+        reopened.restore(reopened.tickets().single())
+        assertEquals("preserve",existing.readText())
+        assertArrayEquals(bytes,src.readBytes())
+        assertFalse(File(dest,out).exists())
+    }
+
+    @Test fun interruptedRenamedMove() {
+        interrupt = true
+        rejects { app().send(info(src),"one",dest.path,targetName="自选.pdf") }
+        assertFalse(src.exists())
+        interrupt = false
+        app().restore(app().tickets().single())
+        assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun interruptedStagedRename() {
+        stagedMove = true
+        afterRename = true
+        rejects { app().send(info(src),"one",dest.path,targetName="临时.pdf") }
+        afterRename = false
+        app().restore(app().tickets().single())
+        assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun stagedRollbackOnRejectedMove() {
+        stagedMove = true
+        unsupported = true
+        rejects { app().send(info(src),"one",dest.path,targetName="临时.pdf") }
+        assertArrayEquals(bytes,src.readBytes())
+        assertTrue(app().tickets().isEmpty())
+    }
+
+    @Test fun renamedUndoInterruption() {
+        stagedMove = true
+        val t = app().send(info(src),"one",dest.path,targetName="自选.pdf")
+        interrupt = true
+        rejects { app().restore(t) }
+        interrupt = false
+        app().restore(app().tickets().single())
+        assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun ignoreSingleFailureRetryAndIsolateBatch() = kotlinx.coroutines.runBlocking {
+        val requests = listOf(info(src), info(keep))
+        val blocker = File(dest,src.name).apply { writeText("keep") }
+        val result = runItems(requests,java.util.concurrent.atomic.AtomicBoolean(),{ _,_ -> }) {
+            app().send(it,"first",dest.path)
+        }
+        assertTrue(result.first().isFailure)
+        assertTrue(result.last().isSuccess)
+        val retry = requests.filterIndexed { i,_ -> result[i].isFailure }
+        retry.forEach { app().send(it,"retry",dest.path,targetName="retry.pdf") }
+        app().tickets().filter { it.batch == "retry" }.forEach { app().restore(it) }
+        assertArrayEquals(bytes,src.readBytes())
+        assertEquals("keep",blocker.readText())
+        assertFalse(keep.exists())
+        assertEquals("first",app().tickets().single().batch)
+    }
+
+    @Test fun stopAfterActiveFile() = kotlinx.coroutines.runBlocking {
+        val stop = java.util.concurrent.atomic.AtomicBoolean()
+        val result = runItems(listOf(info(src),info(keep)),stop,{ _,_ -> stop.set(true) }) {
+            app().send(it,"first",dest.path)
+        }
+        assertEquals(1,result.size)
+        assertTrue(result.single().isSuccess)
+        assertArrayEquals(bytes,keep.readBytes())
+        app().restore(app().tickets().single())
+        assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun rejectUnsafeRename() {
+        listOf("../bad",".","..","a/b","bad:","",BIN).forEach { bad ->
+            rejects { app().send(info(src),"bad",dest.path,targetName=bad) }
+        }
+        assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun restoreToAlternateRetainsJournalUntilSync() {
+        val t = app().send(info(src),"large",explicitTrash=true)
+        app().markSynced(t)
+        val ready = app().tickets().single()
+        assertEquals("学业",ready.category)
+        assertEquals(bytes.size.toLong(),ready.bytes)
+        val file=app().restore(ready,true,dest.path)
+        assertArrayEquals(bytes,File(file).readBytes())
+        val pending=app().tickets().single()
+        assertEquals(dest.path,pending.restoreDir)
+        assertTrue(pending.restoring)
+        app().finish(pending)
+        assertTrue(app().tickets().isEmpty())
+        assertFalse(src.exists())
+    }
+
+    @Test fun interruptedMoveCanBeInspectedWithoutRepeating() {
+        interrupt=true
+        rejects { app().send(info(src),"new",dest.path,retryBatch="old") }
+        interrupt=false
+        val ticket=app().inspect(app().tickets().single())
+        assertEquals("old",ticket.retryBatch)
+        assertFalse(ticket.synced)
+        assertArrayEquals(bytes,File(ticket.moved).readBytes())
+        assertEquals(ticket,app().inspect(ticket))
+        app().markSynced(ticket)
+        rejects { app().markSynced(ticket) }
+        app().restore(app().tickets().single())
+        assertArrayEquals(bytes,src.readBytes())
+    }
+
+    @Test fun purgeOnlyAfterSyncAndNeverKeeper() {
+        val t=app().send(info(src),"d",keeper=info(keep))
+        rejects { app().purge(t) }
+        app().markSynced(t)
+        val ready=app().tickets().single()
+        app().purge(ready)
+        assertFalse(File(t.moved).exists())
+        assertArrayEquals(bytes,keep.readBytes())
+        assertTrue(app().tickets().single().purging)
+        rejects { app().purge(ready) }
+        app().finish(ready)
+    }
+
+    @Test fun purgeRejectsChangedFileAndArchives() {
+        val t=app().send(info(src),"d",explicitTrash=true)
+        app().markSynced(t)
+        File(t.moved).writeText("replacement")
+        rejects { app().purge(app().tickets().single()) }
+        assertEquals("replacement",File(t.moved).readText())
+        val a=app().send(info(keep),"a",dest.path)
+        app().markSynced(a)
+        rejects { app().purge(app().tickets().single { !it.trash }) }
+        assertArrayEquals(bytes,File(a.moved).readBytes())
+    }
+
+    @Test fun sizeThresholdsAndGroups() {
+        val f=info(src)
+        val rows=listOf(99999999L,100000000L,500000000L,1000000000L,-1L).map { f.copy(size=it) }
+        for ((limit,count) in listOf(100 to 3,500 to 2,1000 to 1))
+            assertEquals(count,com.jucun.core.ui.files.largeFiles(rows,limit).size)
+        assertEquals("学业" to 1699999999L,com.jucun.core.ui.files.breakdown(rows,"分类").single())
+        assertEquals("文档",com.jucun.core.ui.files.breakdown(rows,"类型").single().first)
     }
 }

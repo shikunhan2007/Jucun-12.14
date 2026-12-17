@@ -484,7 +484,7 @@ private fun LogStatusBadge(
     val label = when (operationType) {
         "TRASH" -> "已回收"
         "RESTORE" -> "已恢复"
-        "DELETE_SUCCESS" -> "历史删除"
+        "DELETE_SUCCESS" -> "已永久删除"
         "DELETE_FAILED" -> "删除失败"
         "PREVIEW_CONFIRMED" -> "预览确认"
         else -> "其他操作"

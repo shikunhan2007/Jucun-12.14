@@ -40,4 +40,24 @@ class LibraryTaskTest {
         assertEquals(a,filterLibrary(files,"","","","名称",false).first())
         assertEquals(b,filterLibrary(files,"","","","名称",true).first())
     }
+
+    @Test fun returnToFolderKeepsOffsetAndClampsShorterLists() {
+        val positions=BrowsePositions()
+        positions.save("parent",34,80)
+        positions.save("child",8,32)
+        assertEquals(34 to 80,positions.read("parent",50))
+        assertEquals(4 to 0,positions.read("child",4))
+        assertEquals(0 to 0,positions.read("other",99))
+    }
+    @Test fun tabsAndFiltersHaveIndependentScrollPositions() {
+        fun key(tab:String="目录",q:String="",desc:Boolean=false,smart:Boolean=false)=
+            browserListKey("root",tab,q,"","","名称",desc,smart)
+        assertEquals(6,setOf(key(),key("最近"),key("收藏"),key(q="pdf"),key(desc=true),key(smart=true)).size)
+    }
+    @Test fun browserHistoryIsBounded() {
+        val positions=BrowsePositions()
+        repeat(41) { positions.save("$it",it+1,2) }
+        assertEquals(0 to 0,positions.read("0",70))
+        assertEquals(41 to 2,positions.read("40",70))
+    }
 }

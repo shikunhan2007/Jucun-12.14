@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
 
@@ -24,6 +26,8 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Jucun">
 
+        <service android:name=".ui.home.AssistantJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
+
         <provider android:name=".scanner.ViewDocumentProvider"
             android:authorities="${applicationId}.viewer"
             android:exported="false" android:grantUriPermissions="true" />
@@ -44,4 +48,3 @@
             android:permission="com.jucun.core.permission.UPDATE_BRIDGE" />
     </application>
 </manifest>
-

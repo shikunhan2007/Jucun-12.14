@@ -2,8 +2,11 @@ package com.jucun.core.scanner
 
 import android.net.Uri
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -12,27 +15,40 @@ import androidx.compose.ui.unit.dp
 internal fun ScanRange(phone: Boolean, roots: List<Uri>, folder: Uri?, enabled: Boolean,
                        onSelect: (Uri?) -> Unit) {
     val context = LocalContext.current
+    val colors = MaterialTheme.colorScheme
     var error by remember { mutableStateOf("") }
-    Text("扫描范围", style = MaterialTheme.typography.titleMedium)
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = folder == null, enabled = enabled, onClick = {
-            if (folder != null) onSelect(null)
-        }, label = { Text(if (phone) "全部文件" else "全部已添加目录") })
-        Box(Modifier.weight(1f)) {
-            val label = if (folder == null) "选择文件夹" else "更换文件夹"
-            if (phone) PhoneDirectoryPicker(label,enabled,onSelect)
-            else FolderPickerButton(label,enabled) {
-                if (FolderPicker(context).handleResult(it,write = false) == null) error = "未取得目录读取权限"
-                else { error = ""; onSelect(it) }
-            }
+    val all = if (phone) "手机里的所有文件" else "已添加的全部文件夹"
+    val location = when {
+        folder != null -> displayPath(folder).replaceFirst(Regex("^primary:|^/storage/emulated/0/"), "手机 / ")
+        roots.isEmpty() -> "还没选择文件夹"
+        else -> all
+    }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Folder, null, tint = colors.primary)
+        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+            Text("扫描范围", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+            Text(location, style = MaterialTheme.typography.titleSmall)
+        }
+        val label = if (folder == null) "选文件夹" else "更换"
+        if (phone) PhoneDirectoryAction(label, enabled, true, onSelect)
+        else FolderPickerAction(label, enabled, true) {
+            if (FolderPicker(context).handleResult(it,write = false) == null) error = "无法读取，请重新选择文件夹"
+            else { error = ""; onSelect(it) }
         }
     }
-    Text(when {
-        folder != null -> displayPath(folder) + " · 包含子文件夹"
-        roots.isEmpty() -> if (phone) "未找到可读取的存储卷，请检查设备。" else "选择一个文件夹，或开启共享存储访问。"
-        phone -> "覆盖 ${roots.size} 个共享存储卷，跳过回收站和系统受限目录。"
-        else -> "已添加 ${roots.size} 个目录，包含子文件夹。"
-    }, style = MaterialTheme.typography.bodySmall)
-    if (!phone) AccessSettings(false,enabled)
-    if (error.isNotBlank()) Text(error,color = MaterialTheme.colorScheme.error)
+    if (folder != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("含子文件夹", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant)
+            TextButton(enabled = enabled, onClick = { error = ""; onSelect(null) }) {
+                Text(if (phone) "改为扫描全机" else "改为扫描全部已添加文件夹")
+            }
+        }
+    } else Text(when {
+        roots.isEmpty() && phone -> "找不到可读取的文件夹，请检查存储设备。"
+        roots.isEmpty() -> "只会查看你允许访问的文件夹。"
+        phone -> "跳过回收站和无权访问的系统文件夹。"
+        else -> "共 ${roots.size} 个文件夹，包含子文件夹。"
+    }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    if (error.isNotBlank()) Text(error, color = colors.error)
 }

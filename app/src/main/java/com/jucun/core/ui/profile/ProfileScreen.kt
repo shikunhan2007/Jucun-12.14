@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.jucun.core.ui.theme.*
 import com.jucun.core.database.JucunDao
 import com.jucun.core.database.UserProfile
 import com.jucun.core.profile.ProfilePreferences
@@ -33,6 +34,7 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
+    orders: () -> Unit, grants: () -> Unit,
     dao: JucunDao,
     onOpenFiles: () -> Unit,
     onOpenRules: () -> Unit,
@@ -122,9 +124,9 @@ fun ProfileScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 18.dp)
                 .padding(top = 20.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
 
             // 页面标题
@@ -140,13 +142,14 @@ fun ProfileScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = colors.primaryContainer
+                    containerColor = colors.surface
                 ),
                 elevation = CardDefaults.cardElevation(0.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(heroBrush())
                         .padding(22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -309,6 +312,8 @@ fun ProfileScreen(
                 )
             ) {
                 Column {
+                    MenuRow("整理历史",Icons.Default.FolderOpen,orders)
+                    MenuRow("目录权限",Icons.Default.Lock,grants)
                     MenuRow(
                         "清理记录",
                         Icons.Default.History,
@@ -428,11 +433,7 @@ private fun StatCard(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = colors.primary
-            )
+            AccentIcon(icon,if(icon==Icons.Default.Folder) Accent.Gold else Accent.Violet,36.dp)
 
             Text(
                 text = value,
@@ -487,14 +488,10 @@ private fun MenuRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 18.dp, vertical = 17.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colors.primary
-        )
+        AccentIcon(icon,Accent.Blue,34.dp)
 
         Spacer(Modifier.width(14.dp))
 

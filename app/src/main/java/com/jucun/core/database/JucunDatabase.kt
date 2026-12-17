@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CleanupRecord::class,
         ArchiveRecord::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class JucunDatabase : RoomDatabase() {
@@ -124,6 +124,12 @@ abstract class JucunDatabase : RoomDatabase() {
         """.trimIndent())
             }
         }
+        private val MIGRATION_7_8 = object : Migration(7,8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE archive_record ADD COLUMN batchId TEXT")
+                db.execSQL("ALTER TABLE archive_record ADD COLUMN moveDetails TEXT")
+            }
+        }
         fun getDatabase(context: Context): JucunDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -137,7 +143,7 @@ abstract class JucunDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7, MIGRATION_7_8
                     )
                     .build()
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +34,7 @@ import com.jucun.core.database.ScanSession
 import com.jucun.core.database.ScannedFile
 import com.jucun.core.database.ArchiveRecord
 import com.jucun.core.model.FileInfo
+import com.jucun.core.ui.files.FileBadge
 import com.jucun.core.classification.ClassificationFeedbackManager
 import com.jucun.core.classification.versionFor
 import android.provider.DocumentsContract
@@ -49,7 +51,7 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
-    locate: (String) -> Unit = {}, history: () -> Unit = {}, onBack: () -> Unit = {}) {
+    orders: () -> Unit = {}, grants: () -> Unit = {}, locate: (String) -> Unit = {}, history: () -> Unit = {}, onBack: () -> Unit = {}) {
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -86,13 +88,7 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
     var skipped by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
 
-    var showArchiveLogDialog by remember {
-        mutableStateOf(false)
-    }
-
-    var archiveRecords by remember {
-        mutableStateOf<List<ArchiveRecord>>(emptyList())
-    }
+    var requests by remember { mutableStateOf(emptyList<MoveRequest>()) }
 
     var status by remember {
         mutableStateOf("扫描只生成分类建议，确认移动前不会改动原文件。")
@@ -130,7 +126,36 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
     }
 
     var rules by remember { mutableStateOf(readRules(context)) }
-    val categories = rules.filter { it.parent.isEmpty() }.map { it.name }
+    val categories = remember(rules) { rules.filter { it.parent.isEmpty() }.map { it.name } }
+    val store = remember(context) { HabitStore(context) }
+    var learning by remember { mutableStateOf(store.enabled) }
+    var examples by remember { mutableStateOf(store.read()) }
+    var clearHabits by remember { mutableStateOf(false) }
+    val labels = remember(rules) { categories.flatMap { main ->
+        listOf(main to "") + rules.filter { it.parent == main }.map { main to it.name }
+    }.toSet() }
+    val frequent = remember(examples, labels, learning) {
+        if (learning) frequentLabels(examples,labels) else emptyList()
+    }
+    val directoryStore = remember(context) { CategoryFolders(context) }
+    var bindings by remember { mutableStateOf(directoryStore.read()) }
+    var fixedLabel by remember { mutableStateOf<CategoryKey?>(null) }
+    fun recommend(f: FileInfo): Suggestion? {
+        if (!learning || examples.size < 2 || f.matchedKeyword == "人工指定" ||
+            f.classificationReason == "沿用人工纠正" || f.classificationStatus == "FAILED") return null
+        return suggestHabit(habitId(f.uri),f.name,examples,labels)?.takeUnless {
+            it.label == (f.category to f.subCategory)
+        }
+    }
+    if (clearHabits) AlertDialog(onDismissRequest = { clearHabits = false },
+        title = { Text("清除学习记录？") },
+        text = { Text("只清除用于推荐的样本，已确认的分类和扫描历史保留。") },
+        confirmButton = { TextButton(onClick = {
+            examples = emptyList()
+            store.save(examples)
+            clearHabits = false
+        }) { Text("清除") } },
+        dismissButton = { TextButton(onClick = { clearHabits = false }) { Text("取消") } })
     fun labelOf(f: FileInfo) = if (f.subCategory.isBlank() || f.subCategory == "未分类") f.category else "${f.category} / ${f.subCategory}"
     var destination by remember { mutableStateOf<Uri?>(null) }
     var approved by remember { mutableStateOf(emptySet<String>()) }
@@ -149,12 +174,15 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
 
     fun path(value: String) = displayPath(Uri.parse(value))
     fun target() = destination?.let { displayPath(it) }.orEmpty()
+    fun previewPath(main: String) = if (fixedLabel != null) target() else "${target()}/$main"
 
+    var page by rememberSaveable { mutableIntStateOf(if(currentScanId!=null) 1 else 0) }
+    var reviewOnly by rememberSaveable { mutableStateOf(false) }
+    val resultsState=rememberLazyListState()
+    val scanScroll=rememberScrollState()
+    val moveScroll=rememberScrollState()
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+        modifier = Modifier.fillMaxSize().padding(horizontal=16.dp)
     ) {
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -235,6 +263,9 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                                 }
                             }
                         files = result
+                        reviewOnly=false
+                        resultsState.requestScrollToItem(0)
+                        if (result.isNotEmpty()) page=1
                         resume = null
                         val seconds = (android.os.SystemClock.elapsedRealtime() - started) / 1000.0
                         val counts = result.groupingBy { it.matchedKeyword }.eachCount()
@@ -260,7 +291,17 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
 
         val qwenSupported = remember { QwenEngine.supported() }
         val canScan = !isScanning && !isArchiving && !loading
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        val current=if(files.isEmpty()) 0 else page
+        if(files.isNotEmpty()) {
+            TabRow(selectedTabIndex=current,containerColor=MaterialTheme.colorScheme.background) {
+                listOf("扫描","结果","整理").forEachIndexed { i,label ->
+                    Tab(selected=current==i,enabled=canScan,onClick={ page=i },text={ Text(label) })
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if(loading || isArchiving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (current==0) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scanScroll)) {
         if (canScan) resume?.let { task ->
             val savedMode = ScanMode.values().firstOrNull { it.name == task.knowledgeVersionsSnapshot } ?: ScanMode.SMART
             Card(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -273,16 +314,6 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                 }
             }
         }
-        RuleEditor(rules,canScan, onAccessChange = { folder = null; files = emptyList(); refreshGrants++; archivePreview = emptyList(); approved = emptySet(); destination = null }) {
-            rules = it
-            files = emptyList()
-            archivePreview = emptyList()
-
-            destination = null
-            
-            status = "分类已更新，请重新扫描"
-        }
-        Spacer(Modifier.height(12.dp))
         Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("识别模式", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -337,11 +368,6 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
             }
         }
         Spacer(Modifier.height(12.dp))
-        if (files.isNotEmpty()) {
-            val classified = remember(files) { files.count { it.classificationStatus == "CLASSIFIED" } }
-            Text("共 ${files.size} 份   ·   已分类 $classified   ·   待确认 ${files.size - classified}",
-                style = MaterialTheme.typography.titleMedium)
-        }
         if (isScanning && live.isNotEmpty()) {
             Text("扫描中的文件 · 完成后可整理", style = MaterialTheme.typography.titleMedium)
             LazyColumn(Modifier.fillMaxWidth().height(310.dp)) {
@@ -353,25 +379,45 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                 }
             }
         }
-        // 查看归档操作日志
-        OutlinedButton(
-            onClick = {
-                scope.launch {
-                    try {
-                        archiveRecords = withContext(Dispatchers.IO) {
-                            dao.getAllArchiveRecords()
-                        }
-                        showArchiveLogDialog = true
-                    } catch (e: Exception) {
-                        status = "读取归档日志失败：${e.message ?: "未知错误"}"
-                    }
-                }
-            },
-            enabled = !isArchiving && !isScanning
-        ) {
-            Text("查看归档操作日志")
-        }
+        if (!isScanning) {
+        RuleEditor(rules,canScan, onAccessChange = { folder = null; files = emptyList(); refreshGrants++; archivePreview = emptyList(); approved = emptySet(); destination = null }) {
+            rules = it
+            files = emptyList()
+            archivePreview = emptyList()
 
+            destination = null
+            
+            status = "分类已更新，请重新扫描"
+        }
+        Spacer(Modifier.height(12.dp))
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("学习我的分类习惯", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Switch(checked = learning, enabled = canScan, onCheckedChange = {
+                        learning = it
+                        store.enabled = it
+                    })
+                }
+                Text("开启后，在本机保留最近 100 份手动改分类的文件名和分类。两份以上文件有共同词且分类一致时推荐，确认后才更改。关闭后暂停学习和推荐。",
+                    style = MaterialTheme.typography.bodySmall)
+                if (frequent.isNotEmpty()) Text("常用分类 · " + frequent.joinToString("、") { it.caption() },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                if (examples.isNotEmpty()) TextButton(enabled = canScan, onClick = { clearHabits = true }) {
+                    Text("清除学习记录（${examples.size} 份）")
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        }
+        }
+        if (current==2) Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(moveScroll),
+            verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        Text(status,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = orders,enabled = canScan,modifier = Modifier.weight(1f)) { Text("整理历史") }
+            OutlinedButton(onClick = grants,enabled = canScan,modifier = Modifier.weight(1f)) { Text("目录权限") }
+        }
         // 整理和撤销结果
         if (archiveSummary.isNotBlank()) {
             Text(
@@ -382,9 +428,10 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
 
         if (files.isNotEmpty()) {
             Text("移动到本地文件夹",style = MaterialTheme.typography.titleMedium)
-            Text("按一级分类创建文件夹，二级分类用于识别。仅移动勾选并确认的文件。")
+            Text("普通整理按一级分类建文件夹。使用固定目录时直接移入所选位置。仅移动勾选并确认的文件。")
 
-            val prepareMove: (Uri) -> Unit = { picked ->
+            val prepareTarget: (Uri, CategoryKey?) -> Unit = { picked, fixed ->
+                    fixedLabel = null
                     archivePreview = emptyList()
                     approved = emptySet()
                     destination = null
@@ -394,19 +441,31 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                             check(files.any { Uri.parse(it.uri).authority == picked.authority }) { "请在原存储服务中选择目标目录" }
                             val root = requireNotNull(docRoot(context,picked))
                             check(!isBin(root.uri.toString()) && root.name != BIN) { "不能归档到回收站" }
-                            check(picked.scheme == "file" || FolderPicker(context).handleResult(picked) != null) { "未获得目标目录读写权限" }
+                            check(writable(context,picked) || FolderPicker(context).handleResult(picked) != null) { "未获得目标目录读写权限" }
                             refreshGrants++
-                            val snapshot = files.filter { Uri.parse(it.uri).authority == picked.authority }
+                            val bound = bindings.keys.intersect(labels)
+                            val snapshot = files.filter { f ->
+                                val src = Uri.parse(f.uri)
+                                src.scheme == picked.scheme && src.authority == picked.authority &&
+                                    (fixed == null || (f.classificationStatus == "CLASSIFIED" &&
+                                        belongsToFolder(f.category to f.subCategory, fixed, bound)))
+                            }
+                            check(fixed == null || snapshot.isNotEmpty()) { "没有匹配该分类的文件，请检查存储位置" }
                             archivePreview = withContext(Dispatchers.IO) {
                                 val docs = SafDocuments(context)
                                 val blocked = docs.journal.tickets().filter { it.trash }.map { identity(it.to) }
                                 check(identity(root.uri.toString()) !in blocked) { "不能归档到回收目录" }
                                 check(root.isDirectory && root.canWrite()) { "目标目录不可写" }
-                                val folders = categories.mapNotNull { name -> root.findFile(name)?.let { name to it } }.toMap()
+                                val folders = if (fixed != null) mapOf(fixed.first to root)
+                                    else categories.mapNotNull { name -> runCatching { root.findFile(name) }.getOrNull()?.let { name to it } }.toMap()
                                 ArchiveManager(categories).createPreviewPlan(snapshot,folders)
                             }
                             destination = picked
-                            currentScanId?.let { id ->
+                            fixedLabel = fixed
+                            if (fixed != null) {
+                                directoryStore.put(fixed,picked)
+                                bindings = bindings + (fixed to picked)
+                            } else currentScanId?.let { id ->
                                 if (picked.toString() == lastTarget) {
                                     val saved = drafts.getStringSet("checked:$id",emptySet()).orEmpty()
                                     approved = archivePreview.filter { it.needsMove && it.source in saved }.map { it.source }.toSet()
@@ -423,12 +482,22 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                         finally { isArchiving = false }
                     }
             }
+            val prepareMove: (Uri) -> Unit = { prepareTarget(it,null) }
+            CategoryFolderPanel(files,labels,canScan,bindings,unbind = { key ->
+                directoryStore.put(key,null)
+                bindings = bindings - key
+                approved = emptySet()
+                destination = null
+                fixedLabel = null
+                archivePreview = emptyList()
+                status = "已解除绑定，原文件保留在当前位置"
+            }, preview = { uri,key -> prepareTarget(uri,key) })
             if (destination == null) lastTarget?.let { value ->
                 OutlinedButton(enabled = canScan,onClick = { prepareMove(Uri.parse(value)) }) {
                     Text("继续整理 · ${path(value)}",maxLines = 2)
                 }
             }
-            if (destination != null && archivePreview.isNotEmpty()) {
+            if (destination != null && fixedLabel == null && archivePreview.isNotEmpty()) {
                 val id = currentScanId
                 LaunchedEffect(approved,id,destination) {
                     if (id != null) drafts.edit().putStringSet("checked:$id",approved.toSet()).apply()
@@ -437,7 +506,8 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
             if (files.first().uri.startsWith("file:")) {
                 PhoneDirectoryPicker("选择移动目标并预览",canScan && phone,prepareMove)
             } else FolderPickerButton("选择移动目标并授权读写",canScan,prepareMove)
-            if (destination != null) Text("目标目录 · ${target()}（仅显示同一存储服务的分类文件）")
+            if (destination != null && fixedLabel != null) Text("固定目录 · ${fixedLabel?.caption()} → ${target()}")
+            else if (destination != null) Text("目标目录 · ${target()}（仅显示同一存储服务的分类文件）")
             if (archivePreview.any { it.needsMove }) {
                 val pending = archivePreview.filter { it.needsMove }.map { it.source }.toSet()
                 TextButton(enabled = canScan,onClick = { approved = if (approved == pending) emptySet() else pending }) {
@@ -446,59 +516,15 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
             }
         }
 
-        // 分类整理预览
         if (archivePreview.isNotEmpty()) {
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(
-                "分类整理预览",
-                style = MaterialTheme.typography.titleMedium
-            )
-
-            categories.forEach { category ->
-
-                val count = archivePreview.count {
-                    it.targetCategory == category
-                }
-
-                Text("$category：$count 个文件")
-            }
-
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
-            items(archivePreview,key = { it.source }) { item ->
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp)
-                    ) {
-
-                        Text("文件名：${item.fileName}")
-                        Text("当前分类：${item.originalCategory}")
-                        Text("从 · ${item.originalParentUri?.let(::path)}")
-                        Text("到 · ${target()}/${item.targetCategory}")
-                        if (item.needsMove) Checkbox(checked = item.source in approved,enabled = canScan,
-                            onCheckedChange = { approved = if (it) approved + item.source else approved - item.source })
-
-                        Text(
-                            if (item.needsMove) {
-                                "整理状态：待移动"
-                            } else {
-                                "整理状态：无需移动"
-                            }
-                        )
-                    }
-                }
-            }
+            Text("整理预览 · 已选 ${approved.size} 份",style = MaterialTheme.typography.titleMedium)
+            GroupPreview(archivePreview,approved,canScan,::previewPath) { approved = it }
         }
-        }
-
         if (archivePreview.isNotEmpty() && approved.isNotEmpty()) {
-            val missing = remember(approved,refreshGrants,phone) { approved.map(::treeOf).distinct().filterNot { writable(context,it) } }
+            val missing = remember(approved,refreshGrants,phone) {
+                if (files.firstOrNull()?.uri?.startsWith("file:") == true && phone) emptyList()
+                else approved.map(::treeOf).distinct().filterNot { writable(context,it) }
+            }
             missing.forEach { required ->
                 if (required.scheme == "file") { Text("请重新开启系统访问权限"); return@forEach }
                 Text("移动需要原目录的写权限：${DocumentsContract.getTreeDocumentId(required)}")
@@ -508,39 +534,76 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                     refreshGrants++
                 }
             }
-            Button(onClick = { showArchiveConfirmDialog = true },enabled = canScan && missing.isEmpty()) {
+            if (missing.isNotEmpty()) Text("未获写权限的文件将跳过，其他文件仍可整理。",style = MaterialTheme.typography.bodySmall)
+            Button(onClick = {
+                val root = destination ?: return@Button
+                val fixed = fixedLabel
+                val chosen = files.filter { it.uri in approved }
+                if (chosen.isEmpty() || chosen.size != approved.size || (fixed != null &&
+                    (directoryStore.read()[fixed] != root || chosen.any { !belongsToFolder(it.category to it.subCategory,fixed,bindings.keys.intersect(labels)) }))) {
+                    status = "分类或目录已变化，请重新预览"
+                } else {
+                    requests = chosen.map { MoveRequest(it,root.toString(),fixed != null) }
+                    showArchiveConfirmDialog = true
+                }
+            },modifier = Modifier.fillMaxWidth(),enabled = canScan) {
                 Text("复核移动（${approved.size}）")
             }
         }
-        // 原有扫描文件详情及分类纠正功能
-        Column(
-            modifier = Modifier.fillMaxWidth()
-        ) {
-
-            var shown by remember(files) { mutableIntStateOf(30) }
-            files.take(shown).forEach { file ->
-
+        Spacer(Modifier.height(16.dp))
+        }
+        if (current==1) {
+            val pending=remember(files) { files.filter { it.classificationStatus!="CLASSIFIED" } }
+            val visible=if (reviewOnly) pending else files
+            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                FilterChip(!reviewOnly,{ reviewOnly=false; resultsState.requestScrollToItem(0) },{Text("全部 ${files.size}")})
+                FilterChip(reviewOnly,{ reviewOnly=true; resultsState.requestScrollToItem(0) },{Text("待确认 ${pending.size}")})
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick={ page=2 },enabled=canScan) { Text("去整理 ›") }
+            }
+            Text(status,style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+            LazyColumn(Modifier.fillMaxWidth().weight(1f),state=resultsState,contentPadding=PaddingValues(vertical=8.dp)) {
+                if(visible.isEmpty()) item { Text("没有待确认的文件",Modifier.padding(18.dp)) }
+                items(visible,key={ it.uri }) { file ->
                 var expanded by remember(file.uri) { mutableStateOf(false) }
-                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)
                     .background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
                     .padding(16.dp)) {
-                    Text(file.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        FileBadge(file)
+                        Column(Modifier.weight(1f)) {
+                            Text(file.name,style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold)
+                            Text(labelOf(file),color=MaterialTheme.colorScheme.primary,style=MaterialTheme.typography.labelLarge)
+                        }
+                    }
                     file.parentUri?.let { parent ->
                         TextButton(onClick = { locate(parent) },enabled = canScan) {
-                            Text("打开所在目录 · ${path(parent)}",maxLines = 2)
+                            Text(remember(parent) { "打开所在目录 · ${path(parent)}" },maxLines = 2)
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Text("${formatFileSize(file.size)}  ·  ${formatTime(file.lastModified)}",
+                    val presentation=remember(file.size,file.lastModified,Locale.getDefault(),java.util.TimeZone.getDefault().id) {
+                        "${formatFileSize(file.size)}  ·  ${formatTime(file.lastModified)}"
+                    }
+                    Text(presentation,
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(8.dp))
-                    Text(labelOf(file), color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelLarge)
-                    Row {
+
+                    remember(file, learning, examples, labels) { recommend(file) }?.let { pick ->
+                        val label = listOf(pick.label.first,pick.label.second).filter { it.isNotBlank() }.joinToString(" / ")
+                        Text("你曾把 ${pick.count} 份文件名含「${pick.phrase}」的文件归到这里。",
+                            style = MaterialTheme.typography.bodySmall)
+                        TextButton(enabled = canScan, onClick = { correctingFile = file }) {
+                            Text("查看习惯推荐 · $label")
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
                         TextButton(onClick = { expanded = !expanded }) {
                             Text(if (expanded) "收起详情" else "分类详情")
                         }
                         TextButton(
+                            colors=ButtonDefaults.textButtonColors(containerColor=MaterialTheme.colorScheme.primary.copy(.085f)),
+                            shape=MaterialTheme.shapes.small,
                             onClick = {
                                 correctingFile = file
 
@@ -589,279 +652,25 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                 }
 
             }
-            if (files.size > shown) TextButton(onClick = { shown += 30 }) {
-                Text("查看更多（还有 ${files.size - shown} 份）")
             }
         }
     }
 
-    // 归档操作日志弹窗
-    if (showArchiveLogDialog) {
-
-        AlertDialog(
-            onDismissRequest = {
-                showArchiveLogDialog = false
-            },
-
-            title = {
-                Text("归档操作日志")
-            },
-
-            text = {
-                if (archiveRecords.isEmpty()) {
-
-                    Text("暂时没有归档操作记录")
-
-                } else {
-
-                    LazyColumn(
-                        modifier = Modifier.heightIn(max = 400.dp)
-                    ) {
-                        items(
-                            items = archiveRecords,
-                            key = { it.id }
-                        ) { record ->
-
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 8.dp)
-                            ) {
-                                Text("文件：${record.fileName}")
-                                Text("操作：${record.operationType}")
-                                Text("时间：${formatTime(record.operationTime)}")
-                                Text("结果：${record.result}")
-                            }
-
-                            HorizontalDivider()
-                        }
-                    }
-                }
-            },
-
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showArchiveLogDialog = false
-                    }
-                ) {
-                    Text("关闭")
-                }
-            }
-        )
-    }
-
-    // 分类整理最终确认弹窗
     if (showArchiveConfirmDialog) {
-
-        val moveCount = approved.size
-
-        AlertDialog(
-            onDismissRequest = {
-                if (!isArchiving) {
-                    showArchiveConfirmDialog = false
-                }
-            },
-
-            title = {
-                Text("整理前最终确认")
-            },
-
-            text = {
-                Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
-                    Text("本次准备移动 $moveCount 个文件。移动后原位置将不再保留文件。")
-                    archivePreview.filter { it.source in approved }.forEach {
-                        Text("${path(it.source)} → ${target()}/${it.targetCategory}/${it.fileName}")
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        "矩存将把文件移动到对应的分类文件夹。" +
-                                "不会主动删除文件。"
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Text(
-                        "如果文件提供方不支持移动，或者目标位置存在同名文件，" +
-                                "该文件将跳过并保留原位置。"
-                    )
-
-                    if (isArchiving) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        CircularProgressIndicator()
-                        Text("正在整理文件，请勿关闭应用……")
-                    }
-                }
-            },
-
-            confirmButton = {
-                TextButton(
-                    enabled = !isArchiving,
-                    onClick = {
-
-                        val rootUri = destination
-
-                        if (rootUri == null) {
-                            status = "请先选择文件夹"
-                            showArchiveConfirmDialog = false
-                            return@TextButton
-                        }
-
-                        isArchiving = true
-
-                        scope.launch {
-
-                            try {
-
-                                val results = withContext(Dispatchers.IO) {
-
-                                    val root = docRoot(context,rootUri) ?: throw IllegalStateException("无法读取所选文件夹")
-
-                                    // 用户确认后，才真正创建分类文件夹
-                                    val selected = files.filter { it.uri in approved }
-                                    check(selected.size == approved.size && selected.isNotEmpty()) { "预览已变化，请重新确认" }
-                                    val manager = ArchiveManager(selected.map { it.category }.distinct())
-
-                                    val access = SafDocuments(context)
-                                    selected.forEach { access.checkWrite(requireNotNull(it.parentUri)) }
-                                    access.checkWrite(root.uri.toString())
-                                    if (rootUri.scheme == "file") {
-                                        val base = checkedFile(context,rootUri)
-                                        selected.forEach { f ->
-                                            val src = checkedFile(context,Uri.parse(f.uri))
-                                            check(android.system.Os.stat(src.path).st_dev == android.system.Os.stat(base.path).st_dev) {
-                                                "请选择与文件相同的存储卷"
-                                            }
-                                            val candidate = java.io.File(base,f.category)
-                                            check(candidate.canonicalPath == candidate.absolutePath && volumes(context).any { accessible(it,candidate) }) {
-                                                "禁止向受限目录或符号链接移动"
-                                            }
-                                        }
-                                    }
-                                    val categoryFolders = manager.createCategoryFolders(root)
-
-                                    // 根据当前文件分类生成移动计划
-                                    val plan = manager.createMovePlan(
-                                        files = selected,
-                                        categoryFolders = categoryFolders
-                                    )
-
-                                    // 执行移动
-                                    moveLock.withLock {
-                                        manager.executeMovePlan(SafDocuments(context), plan)
-                                    }
-                                }
-
-                                val successCount = results.count { it.success }
-                                val failedCount = results.count { !it.success }
-
-                                withContext(Dispatchers.IO) {
-                                    results.filter { it.success }.forEach { r ->
-                                        dao.relocate(r.originalUri, requireNotNull(r.targetUri), requireNotNull(r.targetParentUri))
-                                    }
-                                }
-
-                                com.jucun.core.ui.files.followFiles(context,results.filter { it.success }
-                                    .associate { it.originalUri to requireNotNull(it.targetUri) })
-                                if (failedCount == 0) {
-                                    currentScanId?.let { drafts.edit().remove(it).remove("checked:$it").apply() }
-                                    lastTarget = null
-                                } else {
-                                    val failed = results.filterNot { it.success }.map { it.originalUri }.toSet()
-                                    currentScanId?.let { drafts.edit().putStringSet("checked:$it",failed).apply() }
-                                }
-                                destination = null
-                                // 保存每个文件的归档操作日志
-                                withContext(Dispatchers.IO) {
-
-                                    results.forEach { result ->
-
-                                        val originalFile = files.find {
-                                            it.uri == result.originalUri
-                                        }
-
-                                        dao.insertArchiveRecord(
-                                            ArchiveRecord(
-                                                fileName = result.fileName,
-                                                originalUri = result.originalUri,
-                                                targetUri = result.targetUri,
-                                                originalParentUri = originalFile?.parentUri,
-                                                targetParentUri = result.targetParentUri,
-                                                operationTime = System.currentTimeMillis(),
-                                                operationType = if (result.success) {
-                                                    "MOVE_SUCCESS"
-                                                } else {
-                                                    "MOVE_FAILED"
-                                                },
-                                                result = result.message
-                                            )
-                                        )
-                                    }
-                                }
-
-                                // 同步更新界面中的文件位置
-                                files = files.map { file ->
-
-                                    val movedResult = results.find {
-                                        it.success && it.originalUri == file.uri
-                                    }
-
-                                    if (movedResult != null) {
-                                        file.copy(
-                                            uri = movedResult.targetUri ?: file.uri,
-                                            parentUri = movedResult.targetParentUri ?: file.parentUri
-                                        )
-                                    } else {
-                                        file
-                                    }
-                                }
-
-                                // 原预览已经过期，清空
-                                archivePreview = emptyList()
-                                approved = emptySet()
-                                destination = null
-                                
-
-                                archiveSummary =
-                                    "整理完成\n" +
-                                            "成功移动：${successCount} 个文件\n" +
-                                            "移动失败：${failedCount} 个文件"
-
-                                if (failedCount > 0) archiveSummary += "\n" + results.filterNot { it.success }
-                                    .take(3).joinToString("\n") { "${it.fileName} · ${it.message}" }
-                                status = "分类整理操作完成"
-                                showArchiveConfirmDialog = false
-
-                            } catch (e: Exception) {
-
-                                showArchiveConfirmDialog = false
-                                archivePreview = emptyList()
-                                status = "整理中断，请核对恢复列表：" + friendly(e)
-
-                            } finally {
-
-                                isArchiving = false
-                            }
-                        }
-                    }
-                ) {
-                    Text("授权并移动")
-                }
-            },
-
-            dismissButton = {
-                TextButton(
-                    enabled = !isArchiving,
-                    onClick = {
-                        showArchiveConfirmDialog = false
-                    }
-                ) {
-                    Text("取消")
-                }
+        MoveDialog(requests,null,{ showArchiveConfirmDialog = false },locate) { tickets,undo ->
+            val bySource = tickets.associateBy { if (undo) it.moved else it.source }
+            files = files.map { f ->
+                val t = bySource[f.uri]
+                if (t == null) f else if (undo) f.copy(uri=t.source,parentUri=t.from,name=t.name)
+                    else f.copy(uri=t.moved,parentUri=t.to,name=t.targetName)
             }
-        )
+            currentScanId?.let { drafts.edit().remove(it).remove("checked:$it").apply() }
+            approved = emptySet()
+            archivePreview = emptyList()
+            destination = null
+            lastTarget = null
+            archiveSummary = if (undo) "已恢复 ${tickets.size} 份" else "本次移动 ${tickets.size} 份 · 可在整理历史查看详情"
+        }
     }
 
     // 分类选择弹窗
@@ -870,9 +679,17 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(file.name)
-                    val choices = categories.flatMap { main ->
-                        listOf(main to "") + rules.filter { it.parent == main }.map { main to it.name }
-                    } + ("未分类" to "")
+                    val pick = recommend(file)?.label
+                    var bodyPick by remember(file.uri) { mutableStateOf<CategoryKey?>(null) }
+                    val currentKey = remember(file.uri) { habitId(file.uri) }
+                    if (learning && file.matchedKeyword != "人工指定" && file.classificationReason != "沿用人工纠正" &&
+                        examples.none { it.id == currentKey }) {
+                        BodyRecommendation(file,files,examples,labels,save = {
+                            examples = it
+                            store.save(it)
+                        }, choose = { bodyPick = it })
+                    }
+                    val choices = (listOfNotNull(bodyPick,pick) + frequent + labels).distinct() + listOf("未分类" to "")
                     choices.forEach { (category,sub) ->
                         val title = if (sub.isBlank()) category else "$category / $sub"
                         TextButton(onClick = {
@@ -886,6 +703,15 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                                     destination = null
                                     drafts.edit().remove("checked:$id").apply()
                                     feedbackManager.saveUserCorrection(id,file.uri,file.category,category,file.subCategory,sub)
+                                    val key = habitId(file.uri)
+                                    val remaining = examples.filterNot { it.id == key }
+                                    if ((file.category != category || file.subCategory != sub) && (learning || remaining.size != examples.size)) {
+                                        examples = if (learning && category != "未分类" &&
+                                            (file.category != category || file.subCategory != sub))
+                                            (listOf(Habit(key,file.name,category to sub)) + remaining).take(100)
+                                        else remaining
+                                        store.save(examples)
+                                    }
                                     files = files.map { if (it.uri != file.uri) it else it.copy(category = category,
                                         subCategory = sub,classificationStatus = if (category == "未分类") "NEEDS_REVIEW" else "CLASSIFIED",
                                         confidence = 0f,matchedKeyword = "人工指定",classificationReason = "用户选择") }
@@ -893,7 +719,12 @@ fun FolderScanPanel(initialFolder: Uri? = null, initialId: String? = null,
                                 } catch (e: Exception) { status = friendly(e) }
                                 finally { isArchiving = false }
                             }
-                        },enabled = !isArchiving) { Text(title) }
+                        },enabled = !isArchiving) { Text(when (category to sub) {
+                            bodyPick -> "正文推荐 · $title"
+                            pick -> "习惯推荐 · $title"
+                            in frequent -> "常用 · $title"
+                            else -> title
+                        }) }
                     }
                 }
             },confirmButton = { TextButton(onClick = { correctingFile = null }) { Text("关闭") } })

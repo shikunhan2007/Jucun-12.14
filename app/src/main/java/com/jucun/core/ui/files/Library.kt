@@ -40,3 +40,20 @@ internal fun filterLibrary(files: List<FileInfo>, query: String, type: String, c
     }.sortedWith(compareBy<FileInfo> { !it.folder }
         .then(if (descending) comparator.reversed() else comparator).thenBy { it.name }.thenBy { it.uri })
 }
+
+internal fun browserListKey(parent: String?,tab: String,query: String,type: String,category: String,
+    order: String,desc: Boolean,smart: Boolean): String =
+    listOf(parent.orEmpty(),tab,query.trim(),type,category,order,desc,smart).joinToString("\u0000")
+
+internal class BrowsePositions {
+    private val saved=linkedMapOf<String,Pair<Int,Int>>()
+    fun save(key: String,index: Int,offset: Int) {
+        saved.remove(key)
+        saved[key]=index to offset
+        if(saved.size>40) saved.remove(saved.keys.first())
+    }
+    fun read(key: String,count: Int): Pair<Int,Int> {
+        val (index,offset)=saved[key] ?: return 0 to 0
+        return if (index<=count) index to offset else count to 0
+    }
+}

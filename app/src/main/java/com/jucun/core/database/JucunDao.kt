@@ -14,14 +14,14 @@ interface JucunDao {
     @Query("""SELECT s.*, COUNT(f.uri) AS total,
         COALESCE(SUM(CASE WHEN f.classificationStatus != 'PENDING' THEN 1 ELSE 0 END),0) AS processed,
         COALESCE(SUM(CASE WHEN f.classificationStatus = 'CLASSIFIED' THEN 1 ELSE 0 END),0) AS classified
-        FROM scan_session s LEFT JOIN scanned_file f ON s.scanId=f.scanId
+        FROM scan_session s LEFT JOIN scanned_file f ON s.scanId=f.scanId AND f.uri NOT LIKE 'bin:%'
         GROUP BY s.scanId ORDER BY s.startedAt DESC""")
     suspend fun history(): List<ScanSummary>
 
     @Query("""SELECT * FROM scanned_file WHERE rowid IN (
         SELECT MAX(f.rowid) FROM scanned_file f JOIN (
             SELECT uri, MAX(createdAt) AS lastTime FROM scanned_file
-            WHERE classificationStatus NOT IN ('PENDING','FAILED') GROUP BY uri
+            WHERE uri NOT LIKE 'bin:%' AND classificationStatus NOT IN ('PENDING','FAILED') GROUP BY uri
         ) latest ON latest.uri=f.uri AND latest.lastTime=f.createdAt
         WHERE f.classificationStatus NOT IN ('PENDING','FAILED') GROUP BY f.uri)""")
     suspend fun latestIndex(): List<ScannedFile>
@@ -42,7 +42,7 @@ interface JucunDao {
     @Insert
     suspend fun insertFeedback(feedback: ClassificationFeedback)
 
-    @Query("SELECT * FROM scanned_file WHERE scanId = :scanId")
+    @Query("SELECT * FROM scanned_file WHERE scanId = :scanId AND uri NOT LIKE 'bin:%'")
     suspend fun getFilesByScanId(scanId: String): List<ScannedFile>
 
     @Query("SELECT * FROM scan_session ORDER BY startedAt DESC")
@@ -73,7 +73,7 @@ interface JucunDao {
         fileUri: String
     ): ClassificationFeedback?
 
-    @Query("DELETE FROM scanned_file WHERE scanId = :scanId")
+    @Query("DELETE FROM scanned_file WHERE scanId = :scanId AND uri NOT LIKE 'bin:%'")
     suspend fun deleteFilesByScanId(scanId: String)
 
     // 保存或更新用户设置
@@ -123,7 +123,7 @@ interface JucunDao {
     suspend fun reusable(uris: List<String>, version: String): List<ScannedFile>
 
     // 查询所有已扫描的文件
-    @Query("SELECT COUNT(DISTINCT uri) FROM scanned_file")
+    @Query("SELECT COUNT(DISTINCT uri) FROM scanned_file WHERE uri NOT LIKE 'bin:%'")
     suspend fun recordedLocations(): Int
 
     @Query("SELECT * FROM scanned_file ORDER BY lastModified DESC")
@@ -173,6 +173,24 @@ interface JucunDao {
         insertScanSession(session)
         if (rows.isNotEmpty()) insertScannedFiles(rows)
     }
+
+    @Query("UPDATE OR REPLACE scanned_file SET uri=:dest, parentUri=:parent, name=:name WHERE uri=:source")
+    suspend fun relocateNamed(source: String,dest: String,parent: String,name: String)
+
+    @Query("SELECT * FROM scanned_file WHERE uri=:uri AND classificationStatus NOT IN ('PENDING','FAILED') ORDER BY createdAt DESC,rowid DESC LIMIT 1")
+    suspend fun latestAt(uri: String): ScannedFile?
+
+    @Query("UPDATE archive_record SET operationType='RESOLVED', result='已转入后续批次，请查看最新结果' WHERE batchId=:batch AND originalUri=:uri AND operationType IN ('MOVE_FAILED','STOPPED')")
+    suspend fun resolveRetry(batch: String,uri: String)
+
+    @Query("SELECT count(*) FROM archive_record WHERE batchId=:batch AND originalUri=:uri AND operationType IN ('MOVE_FAILED','STOPPED')")
+    suspend fun retryable(batch: String,uri: String): Int
+
+    @Query("SELECT count(*) FROM archive_record WHERE batchId=:batch AND originalUri=:uri AND operationType=:kind")
+    suspend fun logged(batch: String,uri: String,kind: String): Int
+
+    @Query("SELECT count(*) FROM cleanup_record WHERE fileUri=:uri AND operationTime=:time AND operationType=:kind")
+    suspend fun cleanupLogged(uri: String,time: Long,kind: String): Int
 
     // 保存归档操作记录
     @Insert(onConflict = OnConflictStrategy.REPLACE)

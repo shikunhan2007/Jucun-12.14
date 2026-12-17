@@ -124,7 +124,30 @@ internal class SafDocuments(private val context: Context) : Documents {
         check(find(root.toString(),BIN) == bin.toString()) { "回收站目录冲突" }
         return checkNotNull(DC.createDocument(resolver,bin,D.MIME_TYPE_DIR,id)) { "无法创建回收目录" }.toString()
     }
-    override fun move(uri: String, from: String, to: String): String {
+    override fun erase(uri: String,box: String,id: String) {
+        val u = Uri.parse(uri)
+        val dir = Uri.parse(box)
+        check(isBin(box) && displayPath(dir).substringAfterLast('/') == id) { "无法验证回收目录，未删除" }
+        if (u.scheme == "file") {
+            val f = checkedFile(context,u)
+            val folder = checkedFile(context,dir)
+            check(folder.parentFile?.name == BIN && f.parentFile == folder && f.isFile) { "回收路径不匹配" }
+            check(f.delete()) { "无法删除回收文件" }
+        } else {
+            check(u.authority == dir.authority && DC.getDocumentId(u).substringBeforeLast('/') == DC.getDocumentId(dir))
+            check(DC.deleteDocument(resolver,u)) { "系统不支持删除此文件" }
+        }
+    }
+    override fun staged(uri: String) = Uri.parse(uri).scheme == "content"
+    override fun rename(uri: String,parent: String,name: String): String {
+        checkWrite(parent)
+        check(find(parent,name) == null) { "同名文件已存在" }
+        val renamed = checkNotNull(DC.renameDocument(resolver,Uri.parse(uri),name)) { "文件提供方不支持重命名" }
+        val actual = checkNotNull(find(parent,name)) { "文件提供方返回了其他名称，请检查原目录" }
+        check(DC.getDocumentId(renamed) == DC.getDocumentId(Uri.parse(actual))) { "重命名结果不匹配" }
+        return actual
+    }
+    override fun move(uri: String, from: String, to: String,targetName: String): String {
         val u = Uri.parse(uri)
         if (u.scheme == "file") {
             check(android.os.Build.VERSION.SDK_INT >= 30)
@@ -132,12 +155,14 @@ internal class SafDocuments(private val context: Context) : Documents {
             val folder = checkedFile(context,Uri.parse(to))
             check(src.isFile && src.parentFile == checkedFile(context,Uri.parse(from))) { "来源位置已变化" }
             check(Os.stat(src.path).st_dev == Os.stat(folder.path).st_dev) { "只允许在同一个存储卷内移动" }
-            val target = File(folder,src.name)
+            val target = File(folder,targetName)
+            check(target.parentFile == folder && target.canonicalPath == target.absolutePath) { "无效目标路径" }
             check(!target.exists()) { "同名文件已存在" }
             java.nio.file.Files.move(src.toPath(),target.toPath())
             runCatching { android.media.MediaScannerConnection.scanFile(context,arrayOf(src.path,target.path),null,null) }
             return Uri.fromFile(target).toString()
         }
+        check(find(to,targetName) == null) { "目标出现同名文件" }
         val flags = resolver.query(u,arrayOf(D.COLUMN_FLAGS),null,null,null)?.use {
             if (it.moveToFirst()) it.getInt(0) else 0
         } ?: 0

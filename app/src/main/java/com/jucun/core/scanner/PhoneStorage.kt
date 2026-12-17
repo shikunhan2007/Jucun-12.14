@@ -85,13 +85,20 @@ internal fun AccessSettings(active: Boolean, enabled: Boolean = true) {
 
 @Composable
 internal fun PhoneDirectoryPicker(label: String, enabled: Boolean, onPick: (Uri) -> Unit) {
+    PhoneDirectoryAction(label, enabled, false, onPick)
+}
+
+@Composable
+internal fun PhoneDirectoryAction(label: String, enabled: Boolean, compact: Boolean, onPick: (Uri) -> Unit) {
     val ctx = LocalContext.current
     var opened by remember { mutableStateOf(false) }
     var current by remember { mutableStateOf<File?>(null) }
     var children by remember { mutableStateOf(emptyList<File>()) }
     var problem by remember { mutableStateOf("") }
     var ready by remember { mutableStateOf(false) }
-    Button(enabled = enabled,onClick = { current = null; opened = true }) { Text(label) }
+    val open = { current = null; opened = true }
+    if (compact) TextButton(enabled = enabled, onClick = open) { Text(label) }
+    else Button(enabled = enabled, onClick = open) { Text(label) }
     if (!opened) return
     LaunchedEffect(current) {
         ready = false

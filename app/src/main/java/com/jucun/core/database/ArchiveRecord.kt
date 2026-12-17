@@ -24,5 +24,7 @@ data class ArchiveRecord(
     // MOVE_SUCCESS、MOVE_FAILED、UNDO_SUCCESS、UNDO_FAILED
     val operationType: String,
 
-    val result: String
+    val result: String,
+    val batchId: String? = null,
+    val moveDetails: String? = null
 )

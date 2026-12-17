@@ -2,6 +2,8 @@
 package com.jucun.core.navigation
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
@@ -10,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -18,7 +21,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.jucun.core.ui.home.HomeScreen
 import com.jucun.core.scanner.FolderScanPanel
-import com.jucun.core.ui.files.FilesScreen
+import com.jucun.core.ui.files.*
 import com.jucun.core.ui.duplicate.DuplicateScreen
 import com.jucun.core.ui.log.OperationLogScreen
 import com.jucun.core.ui.settings.SettingsScreen
@@ -35,16 +38,13 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
 
     val navController = rememberNavController()
 
-    val directoryStack = remember(rememberPhoneAccess()) {
-        mutableStateListOf<String>()
-    }
-    fun openResult(id: String) { navController.navigate("result/$id") }
+    val positions=remember(rememberPhoneAccess()) { BrowsePositions() }
+    fun openResult(id: String) { navController.navigate("result/$id") { launchSingleTop=true } }
     fun locate(parent: String) {
-        directoryStack.clear()
-        directoryStack.add(parent)
-        navController.navigate(Screen.Files.route)
+        navController.currentBackStackEntry?.savedStateHandle?.set("location",parent)
+        navController.navigate("browse/location")
     }
-    var checking by remember { mutableStateOf(false) }
+
     fun openTool(route: String, folder: android.net.Uri?) {
         navController.currentBackStackEntry?.savedStateHandle?.set("scope",folder?.toString().orEmpty())
         navController.navigate(route) { launchSingleTop = true }
@@ -53,7 +53,7 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
     val bottomItems = listOf(
         Triple(Screen.Home.route, "首页", Icons.Rounded.Home),
         Triple(Screen.Files.route, "文件", Icons.Rounded.Folder),
-        Triple(Screen.Cleanup.route, "查重", Icons.Rounded.ContentCopy),
+        Triple(Screen.Cleanup.route, "智能整理", Icons.Rounded.AutoAwesome),
         Triple(Screen.Profile.route, "我的", Icons.Rounded.Person)
     )
 
@@ -68,7 +68,7 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
 
     Scaffold(
         bottomBar = {
-            if (showBottomBar && !checking) {
+            if (showBottomBar) {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp) {
                     bottomItems.forEach { item ->
 
@@ -94,12 +94,14 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
                                 Icon(item.third, contentDescription = null)
                             },
                             colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha=.105f),
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 selectedTextColor = MaterialTheme.colorScheme.primary
                             ),
                             label = {
-                                Text(item.second)
+                                Text(item.second,style=MaterialTheme.typography.labelMedium,fontWeight=if(currentRoute==item.first) FontWeight.Bold else FontWeight.Medium)
                             }
                         )
                     }
@@ -111,20 +113,21 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
         NavHost(
             navController = navController,
             startDestination = Screen.Home.route,
+            enterTransition={ fadeIn(tween(145)) },
+            exitTransition={ fadeOut(tween(95)) },
+            popEnterTransition={ fadeIn(tween(130)) },
+            popExitTransition={ fadeOut(tween(90)) },
             modifier = Modifier.padding(innerPadding).consumeWindowInsets(innerPadding)
         ) {
 
             // 首页
             composable(Screen.Home.route) {
-                HomeScreen(dao = dao, openScan = ::openResult, scans = { navController.navigate("scans") },
-                    onOpenFiles = {
-                        navController.navigate(Screen.Files.route)
-                    },
+                HomeScreen(shortcut={ navController.navigate("browse/$it") { launchSingleTop=true } },locate=::locate,dao = dao, space = { navController.navigate("space") }, organize = { navController.navigate(Screen.Cleanup.route) }, openScan = ::openResult, scans = { navController.navigate("scans") },
                     onOpenScanner = {
-                        openTool(Screen.Scanner.route,null)
+                        openTool(Screen.Scanner.route,it)
                     },
                     onOpenDuplicate = {
-                        navController.navigate(Screen.Cleanup.route)
+                        openTool(Screen.Duplicate.route,it)
                     },
                     onOpenHistory = {
                         navController.navigate(Screen.CleanupHistory.route)
@@ -137,25 +140,44 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
 
             // 文件管理
             composable(Screen.Files.route) {
-                FilesScreen(dao = dao, openResult = ::openResult,
-                    directoryStack = directoryStack,
-                    classify = { openTool(Screen.Scanner.route,it) },
-                    duplicates = { openTool(Screen.Duplicate.route,it) },
-                    onBack = {
-                        navController.popBackStack()
-                    }
-                )
+                val stack=rememberStack(null)
+                FilesScreen(::locate,positions,dao=dao,openResult=::openResult,directoryStack=stack,
+                    classify={ openTool(Screen.Scanner.route,it) },duplicates={ openTool(Screen.Duplicate.route,it) },
+                    onBack={ navController.popBackStack() })
             }
-
+            composable("browse/{mode}") { entry ->
+                val mode=entry.arguments?.getString("mode")
+                val initial=remember(entry) {
+                    if(mode=="location") navController.previousBackStackEntry?.savedStateHandle?.get<String>("location") else null
+                }
+                val stack=rememberStack(initial)
+                FilesScreen(::locate,positions,initialTab=when(mode) { "recent"->"最近"; "stars"->"收藏"; else->"目录" },
+                    dao=dao,openResult=::openResult,directoryStack=stack,
+                    returnAtRoot=mode=="location",
+                    classify={ openTool(Screen.Scanner.route,it) },duplicates={ openTool(Screen.Duplicate.route,it) },
+                    onBack={ navController.popBackStack() })
+            }
 
             // 清理中心
             composable(Screen.Cleanup.route) {
-                DuplicateScreen(onBusy = { checking = it }) { navController.popBackStack() }
+                OrganizeHub { route ->
+                    when (route) {
+                        "duplicates" -> openTool(Screen.Duplicate.route,null)
+                        "classify" -> openTool(Screen.Scanner.route,null)
+                        else -> navController.navigate(route)
+                    }
+                }
+            }
+            composable("space") { SpaceScreen(false,::locate,{ navController.navigate(it) }) { navController.popBackStack() } }
+            composable("large") { SpaceScreen(true,::locate,{ navController.navigate(it) }) { navController.popBackStack() } }
+            composable("bin") {
+                TrashScreen({ navController.navigate("grants") }) { navController.popBackStack() }
             }
 
             // 个人中心
             composable(Screen.Profile.route) {
                 ProfileScreen(
+                    orders = { navController.navigate("orders") }, grants = { navController.navigate("grants") },
                     onOpenRules = { openTool(Screen.Scanner.route,null) },
                     dao = dao,
                     onOpenFiles = {
@@ -174,13 +196,19 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
             composable(Screen.Scanner.route) {
                 val folder = navController.previousBackStackEntry?.savedStateHandle?.get<String>("scope")
                     ?.takeIf { it.isNotEmpty() }?.let(android.net.Uri::parse)
-                FolderScanPanel(initialFolder = folder,locate = ::locate,history = { navController.navigate("scans") }) { navController.popBackStack() }
+                FolderScanPanel(orders = { navController.navigate("orders") }, grants = { navController.navigate("grants") },initialFolder = folder,locate = ::locate,history = { navController.navigate("scans") }) { navController.popBackStack() }
+            }
+            composable("orders") {
+                com.jucun.core.scanner.MoveHistory(::locate) { navController.popBackStack() }
+            }
+            composable("grants") {
+                com.jucun.core.scanner.GrantCenter { navController.popBackStack() }
             }
             composable("scans") {
                 com.jucun.core.ui.home.ScanHistory(dao,::openResult) { navController.popBackStack() }
             }
             composable("result/{id}") { entry ->
-                FolderScanPanel(initialId = entry.arguments?.getString("id"), locate = ::locate,
+                FolderScanPanel(orders = { navController.navigate("orders") }, grants = { navController.navigate("grants") },initialId = entry.arguments?.getString("id"), locate = ::locate,
                     history = { if (navController.previousBackStackEntry?.destination?.route == "scans") navController.popBackStack()
                         else navController.navigate("scans") }) { navController.popBackStack() }
             }
@@ -211,4 +239,13 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
 
         }
     }
+}
+
+@Composable
+private fun rememberStack(initial: String?): androidx.compose.runtime.snapshots.SnapshotStateList<String> {
+    val phone=rememberPhoneAccess()
+    return androidx.compose.runtime.saveable.rememberSaveable(phone,
+        saver=androidx.compose.runtime.saveable.listSaver<androidx.compose.runtime.snapshots.SnapshotStateList<String>,String>(
+            save={ it.toList() },restore={ it.toMutableStateList() })
+    ) { listOfNotNull(initial).toMutableStateList() }
 }

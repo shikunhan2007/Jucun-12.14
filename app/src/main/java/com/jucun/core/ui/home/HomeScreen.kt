@@ -1,6 +1,8 @@
 package com.jucun.core.ui.home
 
-import androidx.compose.foundation.Canvas
+import coil.compose.AsyncImage
+import com.jucun.core.R
+import com.jucun.core.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,9 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -40,102 +40,110 @@ fun ActionRow(icon: ImageVector, title: String, detail: String, action: () -> Un
     }
 }
 
-@Composable
-private fun FolderArt(modifier: Modifier) {
-    Canvas(modifier) {
-        val u = size.width / 120f
-        fun pt(x: Int, y: Int) = Offset(x*u, y*u)
-        fun rect(color: Color, x: Int, y: Int, w: Int, h: Int, r: Int) =
-            drawRoundRect(color, pt(x,y), Size(w*u,h*u), CornerRadius(r*u))
-        drawCircle(Color.White.copy(.09f), 57*u)
-        rotate(-10f) {
-            rect(Color(0xFF92C9FF), 13,31,46,26,8)
-            rect(Color(0xFF92C9FF), 13,39,94,60,9)
-            rotate(15f) { rect(Color(0xFFD6EDFF), 31,25,69,59,6) }
-            rect(Color.White, 26,31,70,50,6)
-            rect(Color(0xFF96B4DB), 34,39,38,4,2)
-            rect(Color(0xFF96B4DB), 34,47,52,3,1)
-            rect(Color(0xFF67E2D5), 13,56,95,44,9)
-            rect(Color.White.copy(.7f), 23,66,26,5,2)
-        }
-        drawCircle(Color(0xFF163C72), 17*u, pt(93,88))
-        drawLine(Color.White, pt(86,88), pt(91,93), 3*u, StrokeCap.Round)
-        drawLine(Color.White, pt(91,93), pt(101,82), 3*u, StrokeCap.Round)
-    }
-}
-
 private data class Summary(val id: String, val unfinished: Boolean, val processed: Int, val date: String, val total: Int, val classified: Int)
 
 @Composable
 fun HomeScreen(
+    shortcut: (String)->Unit, locate: (String)->Unit,
+    space: ()->Unit, organize: ()->Unit,
     dao: JucunDao,
     openScan: (String) -> Unit,
     scans: () -> Unit,
-    onOpenFiles: () -> Unit,
-    onOpenScanner: () -> Unit,
-    onOpenDuplicate: () -> Unit,
+    onOpenScanner: (android.net.Uri?) -> Unit,
+    onOpenDuplicate: (android.net.Uri?) -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val c = MaterialTheme.colorScheme
     val t = MaterialTheme.typography
-    val summary by produceState<Summary?>(null, dao) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val issues by produceState(0,dao) {
+        value = try { com.jucun.core.scanner.reconcileStorage(ctx) }
+        catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { -1 }
+    }
+    val summary by produceState<Summary?>(null, dao, issues) {
         val row = dao.history().firstOrNull() ?: return@produceState
         value = Summary(row.session.scanId,row.session.unfinished,row.processed,
             SimpleDateFormat("MM 月 dd 日  HH:mm", Locale.CHINA).format(Date(row.session.startedAt)),
             row.total, row.classified)
     }
-    LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    val assistant = rememberAssistantCard(dao, onOpenScanner, onOpenDuplicate,locate)
+    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.FolderSpecial, null, Modifier.size(36.dp), tint = c.primary)
+                AccentIcon(Icons.Rounded.FolderSpecial,Accent.Blue,36.dp,true)
                 Text("矩存", Modifier.padding(start = 8.dp).weight(1f), style = t.headlineSmall, fontWeight = FontWeight.Bold)
-                FilledTonalIconButton(onClick = onOpenSettings) { Icon(Icons.Rounded.Tune, "个性化设置") }
+                FilledTonalIconButton(onClick = onOpenSettings,colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=c.surface,contentColor=c.onSurface)) { Icon(Icons.Rounded.Tune, "个性化设置") }
             }
         }
         item {
-            val base = if (c.background.luminance() < .5f) c.primaryContainer else c.primary
-            val deep = lerp(base, Color(0xFF0B2047), .36f)
-            Box(Modifier.fillMaxWidth().background(Brush.linearGradient(listOf(deep, base)), RoundedCornerShape(26.dp)).padding(22.dp)) {
-                FolderArt(Modifier.align(Alignment.CenterEnd).fillMaxWidth(.36f).aspectRatio(1f))
-                Column(Modifier.fillMaxWidth(.64f)) {
-                    Text("智能分类", color = Color.White, style = t.headlineSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(7.dp))
-                    Text("按预设或自定义分类整理文件", color = Color.White, style = t.bodyMedium)
-                    Spacer(Modifier.height(20.dp))
-                    Button(onClick = onOpenScanner, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = deep),
+            Box(Modifier.fillMaxWidth().background(heroBrush(),RoundedCornerShape(24.dp))) {
+                AsyncImage(model=R.drawable.jucun_folder,contentDescription=null,
+                    modifier=Modifier.align(Alignment.CenterEnd).fillMaxWidth(.44f).aspectRatio(1f).padding(end=5.dp))
+                Column(Modifier.fillMaxWidth(.62f).padding(start=20.dp,top=20.dp,bottom=18.dp)) {
+                    Text("智能分类", color = c.onSurface, style = t.headlineSmall, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(4.dp))
+                    Text("先预览分类，再确认移动", color = c.onSurfaceVariant, style = t.bodySmall)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { onOpenScanner(null) }, colors = ButtonDefaults.buttonColors(containerColor = c.primary, contentColor = c.onPrimary),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
                         Icon(Icons.Rounded.CenterFocusStrong, null, Modifier.size(19.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("进入分类")
+                        Text("开始分类")
                     }
                 }
             }
         }
         item {
+            Surface(shape=MaterialTheme.shapes.extraLarge,color=c.surface) {
+                Row(Modifier.fillMaxWidth().padding(vertical=5.dp)) {
+                    @Composable fun Shortcut(title:String,icon:ImageVector,accent:Accent,action:()->Unit) {
+                        Surface(onClick=action,modifier=Modifier.weight(1f),shape=MaterialTheme.shapes.large,color=c.surface) {
+                            Column(Modifier.padding(vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally) {
+                                AccentIcon(icon,accent,40.dp)
+                                Spacer(Modifier.height(6.dp))
+                                Text(title,style=t.labelLarge)
+                            }
+                        }
+                    }
+                    Shortcut("最近",Icons.Rounded.Schedule,Accent.Blue) { shortcut("recent") }
+                    Shortcut("收藏",Icons.Rounded.Star,Accent.Gold) { shortcut("stars") }
+                    Shortcut("查重",Icons.Rounded.ContentCopy,Accent.Violet) { onOpenDuplicate(null) }
+                    Shortcut("空间",Icons.Rounded.PieChart,Accent.Mint,space)
+                }
+            }
+        }
+        item {
+            assistant()
+        }
+        if (issues != 0) item {
+            ActionRow(Icons.Rounded.Warning,if (issues<0) "恢复记录暂时无法读取" else "$issues 份记录待核对","请查看整理历史或回收站",organize)
+        }
+        item {
+            Row(verticalAlignment=Alignment.CenterVertically) {
+                Text("最近扫描",Modifier.weight(1f),style=t.titleLarge,fontWeight=FontWeight.Bold)
+                TextButton(onClick=scans) { Text("全部历史 ›") }
+            }
             val info = summary
-            Surface(onClick = { if (info == null) scans() else openScan(info.id) },shape = RoundedCornerShape(20.dp), color = c.surface) {
+            Surface(onClick = { if (info == null) onOpenScanner(null) else openScan(info.id) },shape = RoundedCornerShape(20.dp), color = c.surface) {
                 Column(Modifier.fillMaxWidth().padding(18.dp)) {
-                    Text(if (info?.unfinished == true) "最近扫描 · 继续任务 ›" else "最近扫描 · 查看结果 ›", style = t.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(when { info==null -> "暂无扫描记录"; info.unfinished -> "继续扫描 ›"; else -> "查看结果 ›" }, style = t.titleMedium, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
                     if (info == null) {
-                        Text("首次扫描后，这里会显示文件数量和分类进度。", style = t.bodyMedium, color = c.onSurfaceVariant)
+                        Text("扫描后，可以在这里继续整理文件。", style = t.bodyMedium, color = c.onSurfaceVariant)
                     } else {
                         Text(info.date, style = t.bodySmall, color = c.onSurfaceVariant)
                         Spacer(Modifier.height(12.dp))
                         LinearProgressIndicator(progress = { (if (info.unfinished) info.processed else info.classified).toFloat() / info.total.coerceAtLeast(1) },
-                            modifier = Modifier.fillMaxWidth().height(8.dp), trackColor = c.surfaceVariant)
+                            modifier = Modifier.fillMaxWidth().height(6.dp), trackColor = c.surfaceVariant)
                         Spacer(Modifier.height(10.dp))
                         Text(if (info.unfinished) "已处理 ${info.processed} / ${info.total} 份 · 已分类 ${info.classified} 份" else "已分类 ${info.classified}  ·  未分类 ${info.total - info.classified}  ·  共 ${info.total} 份", style = t.bodyMedium)
                     }
                 }
             }
         }
-        item { ActionRow(Icons.Rounded.History, "扫描历史", "继续中断的扫描或整理上次的结果", scans) }
-        item { Text("文件管理", style = t.titleLarge, fontWeight = FontWeight.Bold) }
-        item { ActionRow(Icons.Rounded.FolderOpen, "全部文件", "浏览手机中的共享文件", onOpenFiles) }
-        item { ActionRow(Icons.Rounded.ContentCopy, "重复文件", "全部或按文件夹查重、恢复与撤销", onOpenDuplicate) }
-        item { ActionRow(Icons.Rounded.History, "清理记录", "查看清理记录和执行结果", onOpenHistory) }
+
+        item { ActionRow(Icons.Rounded.History, "清理记录", "查看清理过的文件", onOpenHistory) }
     }
 }
-

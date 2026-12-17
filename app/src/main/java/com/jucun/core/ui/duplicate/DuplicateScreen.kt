@@ -42,7 +42,7 @@ fun DuplicateScreen(initialFolder: Uri? = null, onBusy: (Boolean) -> Unit = {}, 
             TextButton(onClick = onBack,enabled = !busy) { Text("返回") }
             Text("重复文件", style = MaterialTheme.typography.headlineSmall)
         }
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.extraLarge,colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 ScanRange(phone,roots,folder,!busy) {
                     folder = it
@@ -85,21 +85,12 @@ internal fun SafetyPanel(files: List<FileInfo>, enabled: Boolean, setBusy: (Bool
                          onChanged: (Set<String>) -> Unit) {
     val context = LocalContext.current
     val docs = remember(context) { SafDocuments(context) }
-    val dao = remember { JucunDatabase.getDatabase(context).jucunDao() }
     val scope = rememberCoroutineScope()
-    var version by remember { mutableIntStateOf(0) }
-    var tickets by remember { mutableStateOf(emptyList<Ticket>()) }
     var message by remember { mutableStateOf("") }
     var selected by remember(files) { mutableStateOf(emptySet<String>()) }
     var confirm by remember(files) { mutableStateOf(false) }
-    var restoring by remember { mutableStateOf(emptyList<Ticket>()) }
     val groups = remember(files) { DuplicateFileDetector.findDuplicates(files) }
-    LaunchedEffect(version, files, enabled) {
-        if (enabled) try {
-            tickets = withContext(Dispatchers.IO) { moveLock.withLock { docs.journal.tickets() } }
-        } catch (e: Exception) { message = friendly(e) }
-    }
-    fun execute(undo: List<Ticket>) {
+    fun execute() {
         val chosen = selected
         val batch = UUID.randomUUID().toString()
         setBusy(true)
@@ -111,80 +102,31 @@ internal fun SafetyPanel(files: List<FileInfo>, enabled: Boolean, setBusy: (Bool
             try {
                 withContext(Dispatchers.IO) {
                     moveLock.withLock {
-                        suspend fun perform(file: FileInfo?, keep: FileInfo?, ticket: Ticket?) {
-                            currentCoroutineContext().ensureActive()
-                            val name = file?.name ?: ticket!!.name
-                            try {
-                                val t = ticket ?: docs.journal.send(file!!,batch,keeper = keep)
-                                val uri = if (ticket == null) t.moved else docs.journal.restore(t)
-                                removed.add(if (ticket == null) t.source else t.moved)
-                                count++
-                                if (t.trash) {
-                                    val type = if (ticket == null) "TRASH" else "RESTORE"
-                                    dao.insertCleanupRecord(CleanupRecord(fileUri = uri,fileName = name,
-                                        fileSize = file?.size ?: 0,operationTime = System.currentTimeMillis(),
-                                        operationType = type,result = if (ticket == null) "移入回收站" else "已恢复"))
-                                    if (ticket == null) dao.forgetLocation(t.source)
-                                } else {
-                                    dao.insertArchiveRecord(ArchiveRecord(fileName = name, originalUri = t.moved,
-                                        targetUri = uri,originalParentUri = t.to,targetParentUri = t.from,
-                                        operationTime = System.currentTimeMillis(),operationType = "UNDO_SUCCESS",result = "已撤销归档"))
-                                    dao.relocate(t.moved,uri,t.from)
-                                    com.jucun.core.ui.files.followFiles(context,mapOf(t.moved to uri))
-                                }
-                            } catch (e: CancellationException) { throw e }
-                            catch (e: Exception) { errors.add("$name · ${friendly(e)}") }
-                        }
-                        if (undo.isNotEmpty()) undo.forEach { perform(null,null,it) }
-                        else for (group in groups) {
+                        val recovery = Recovery(context,docs)
+                        for (group in groups) {
                             val keep = group.firstOrNull { it.uri !in chosen }
-                            group.filter { it.uri in chosen }.forEach { perform(it,keep,null) }
+                            for (file in group.filter { it.uri in chosen }) {
+                                currentCoroutineContext().ensureActive()
+                                try {
+                                    withContext(NonCancellable) { recovery.recycle(file,batch,keep) }
+                                    removed.add(file.uri)
+                                    count++
+                                } catch (e: Exception) { errors.add(file.name+" · "+friendly(e)) }
+                            }
                         }
                     }
                 }
                 if (count > 0) onChanged(removed)
                 message = "已完成 $count 项" + if (errors.isEmpty()) "" else
-                    "，${errors.size} 项需检查\n" + errors.take(3).joinToString("\n")
+                    "，${errors.size} 项需检查\n" + errors.joinToString("\n")
                 selected = emptySet()
             } finally {
-                version++
                 setBusy(false)
             }
         }
     }
 
-    if (message.isNotBlank()) Text(message,Modifier.padding(vertical = 8.dp))
-    val trash = tickets.filter { it.trash }
-    val archives = tickets.filterNot { it.trash }
-    val last = archives.firstOrNull()?.batch
-    val latest = archives.filter { it.batch == last }
-    var expanded by remember { mutableStateOf(false) }
-    OutlinedButton(onClick = { expanded = !expanded }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
-        Text(if (expanded) "收起恢复列表" else "回收站 (${trash.size})  ·  可撤销归档 (${archives.size})")
-    }
-    if (latest.isNotEmpty()) {
-        OutlinedButton(onClick = { restoring = latest }, enabled = enabled) { Text("撤销上次归档（${latest.size} 份）") }
-    }
-    if (expanded) {
-        Text("文件保存在来源目录或授权目录的「矩存回收站」。请勿手动删除。恢复后重新扫描可更新索引。")
-        if (tickets.any { it.source.startsWith("content:") }) FolderPickerButton("重新授权原文件夹",enabled) {
-            message = if (FolderPicker(context).handleResult(it) != null) "授权已更新，请重试" else "未获得长期读写权限"
-            version++
-        }
-        tickets.forEach { t ->
-            Card(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
-                Column(Modifier.padding(12.dp)) {
-                    Text(t.name,style = MaterialTheme.typography.titleMedium)
-                    Text("原目录 · ${path(t.from)}",style = MaterialTheme.typography.bodySmall)
-                    Text("目标 · ${path(t.to)}",style = MaterialTheme.typography.bodySmall)
-                    if (t.moved.isEmpty() || t.restoring) Text("上次操作中断，恢复前将重新核验")
-                    TextButton(enabled = enabled,onClick = { restoring = listOf(t) }) {
-                        Text(if (t.trash) "恢复到原目录" else "撤销归档")
-                    }
-                }
-            }
-        }
-    }
+    if (message.isNotBlank()) Text(message,Modifier.heightIn(max=110.dp).verticalScroll(rememberScrollState()).padding(vertical = 8.dp))
     if (groups.isNotEmpty()) {
         Text("重复文件 · 每组至少保留一份",Modifier.padding(vertical = 10.dp),style = MaterialTheme.typography.titleMedium)
         val rows = remember(groups) { groups.flatMapIndexed { i, group ->
@@ -195,14 +137,14 @@ internal fun SafetyPanel(files: List<FileInfo>, enabled: Boolean, setBusy: (Bool
             itemsIndexed(rows,key = { _,row -> row.second.uri }) { index, (i,f) ->
                 if (index == 0 || rows[index - 1].first != i) {
                     HorizontalDivider()
-                    Text("第 ${i+1} 组 · ${groups[i].size} 份",style = MaterialTheme.typography.titleSmall)
+                    Text("第 ${i+1} 组 · ${groups[i].size} 份",Modifier.padding(vertical=8.dp),color=MaterialTheme.colorScheme.primary,style = MaterialTheme.typography.titleSmall)
                 }
                 Row(Modifier.fillMaxWidth()) {
                     Checkbox(f.uri in selected,enabled = enabled && (f.uri in selected || remaining[i] > 1),
                         onCheckedChange = { selected = if (it) selected + f.uri else selected - f.uri })
                     Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
                         Text(f.name)
-                        Text(f.parentUri?.let(::path).orEmpty(), style = MaterialTheme.typography.bodySmall)
+                        Text(remember(f.parentUri) { f.parentUri?.let(::path).orEmpty() }, style = MaterialTheme.typography.bodySmall)
                     }
                 }
             }
@@ -220,22 +162,20 @@ internal fun SafetyPanel(files: List<FileInfo>, enabled: Boolean, setBusy: (Bool
             Text("移入回收站（${selected.size}）")
         }
     }
-    if (confirm || restoring.isNotEmpty()) {
-        AlertDialog(onDismissRequest = { confirm = false; restoring = emptyList() },
-            title = { Text(if (confirm) "确认移入回收站？" else "确认恢复原位置？") },
+    if (confirm) {
+        AlertDialog(onDismissRequest = { confirm = false },
+            title = { Text("确认移入回收站？") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text(if (confirm) "仅移动到「矩存回收站」，仍占用空间。不会永久删除。" else "同名或内容变化时跳过，不会覆盖。")
+                    Text("仍占用空间，可在「智能整理 → 回收站」恢复。")
                     if (confirm) files.filter { it.uri in selected }.forEach { Text(path(it.uri)) }
-                    else restoring.forEach { Text("${path(it.from)}/${it.name}") }
+
                 }
             },
             confirmButton = { TextButton(enabled = enabled,onClick = {
-                val plan = restoring
                 confirm = false
-                restoring = emptyList()
-                execute(plan)
+                execute()
             }) { Text("确认") } },
-            dismissButton = { TextButton(onClick = { confirm = false; restoring = emptyList() }) { Text("取消") } })
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
     }
 }

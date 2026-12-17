@@ -17,7 +17,10 @@ internal suspend fun verifyCandidates(entries: List<FileInfo>, report: suspend (
         if (index % 25 == 0 || file.size > 8_000_000)
             report("已发现 ${entries.size} 份 · 校验内容 ${index + 1}/${candidates.size} · ${file.name}")
         val hash = digest(file)
-        if (hash.isNullOrBlank()) { skipped++; null } else file.copy(sha256 = hash)
+        if (hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") {
+            if (file.size != 0L) skipped++
+            null
+        } else if (hash.isNullOrBlank()) { skipped++; null } else file.copy(sha256 = hash)
     }
     val groups = DuplicateFileDetector.findDuplicates(verified) { it }
     return DuplicateResult(groups.flatten(),entries.size,skipped,groups.size)
