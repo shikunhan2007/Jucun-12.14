@@ -22,7 +22,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.jucun.core.ui.theme.*
@@ -34,11 +33,11 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileScreen(
-    orders: () -> Unit, grants: () -> Unit,
+    grants: () -> Unit,
     dao: JucunDao,
     onOpenFiles: () -> Unit,
     onOpenRules: () -> Unit,
-    onOpenHistory: () -> Unit,
+    onUpdates: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val context = LocalContext.current
@@ -202,14 +201,14 @@ fun ProfileScreen(
 
                     Text(
                         text = "我的矩存",
-                        fontSize = 20.sp,
+                        style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = colors.onSurface
                     )
 
                     Text(
                         text = "管理个人资料与文件偏好",
-                        fontSize = 13.sp,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant
                     )
 
@@ -238,7 +237,7 @@ fun ProfileScreen(
             // 文件数据概览
             Text(
                 text = "我的文件与分类",
-                fontSize = 18.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.onBackground
             )
@@ -268,7 +267,7 @@ fun ProfileScreen(
             // 个人信息
             Text(
                 text = "个人信息",
-                fontSize = 18.sp,
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.onBackground
             )
@@ -298,8 +297,8 @@ fun ProfileScreen(
 
             // 快捷功能
             Text(
-                text = "记录与设置",
-                fontSize = 18.sp,
+                text = "偏好与权限",
+                style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = colors.onBackground
             )
@@ -312,14 +311,8 @@ fun ProfileScreen(
                 )
             ) {
                 Column {
-                    MenuRow("整理历史",Icons.Default.FolderOpen,orders)
+                    MenuRow("模型与更新",Icons.Default.SystemUpdateAlt,onUpdates)
                     MenuRow("目录权限",Icons.Default.Lock,grants)
-                    MenuRow(
-                        "清理记录",
-                        Icons.Default.History,
-                        onOpenHistory
-                    )
-
                     MenuRow(
                         "应用设置",
                         Icons.Default.Settings,
@@ -333,7 +326,7 @@ fun ProfileScreen(
                 text = "矩存  ·  Jucun",
                 modifier = Modifier.fillMaxWidth(),
                 color = colors.onSurfaceVariant,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
@@ -437,14 +430,14 @@ private fun StatCard(
 
             Text(
                 text = value,
-                fontSize = 25.sp,
+                style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = colors.onSurface
             )
 
             Text(
                 text = title,
-                fontSize = 12.sp,
+                style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
         }

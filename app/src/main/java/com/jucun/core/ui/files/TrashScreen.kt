@@ -1,5 +1,8 @@
 package com.jucun.core.ui.files
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import com.jucun.core.ui.theme.*
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
@@ -24,6 +27,8 @@ internal fun TrashScreen(grants: ()->Unit,back: ()->Unit) {
     var rows by remember { mutableStateOf(emptyList<Ticket>()) }
     var ids by remember { mutableStateOf(emptySet<String>()) }
     var refresh by remember { mutableIntStateOf(0) }
+    var deletedFolders by remember { mutableStateOf(emptyList<CatalogFolder>()) }
+    var restoreFolder by remember { mutableStateOf<CatalogFolder?>(null) }
     var busy by remember { mutableStateOf(true) }
     var stop by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
@@ -47,6 +52,7 @@ internal fun TrashScreen(grants: ()->Unit,back: ()->Unit) {
                     r.docs.journal.tickets().filter { it.trash }
                 }
             }
+            deletedFolders=FolderCatalog(ctx).list().filter { it.original!=null }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { rows=emptyList(); result="读取记录失败 · "+friendly(e) }
         finally { busy=false }
@@ -58,19 +64,22 @@ internal fun TrashScreen(grants: ()->Unit,back: ()->Unit) {
         second=false
         word=""
     }
+    restoreFolder?.let { folder ->
+        FolderManager(folder,close={restoreFolder=null}) {
+            result="已恢复到 "+it.to.path
+            restoreFolder=null
+            refresh++
+        }
+    }
     BackHandler(busy) { stop=true }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick=back,enabled=!busy) { Text("返回") }
-            Text("回收站",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-            TextButton(onClick=grants,enabled=!busy) { Text("目录权限") }
-            TextButton(onClick={ refresh++ },enabled=!busy) { Text("刷新") }
+        SectionHeader("回收站",back,!busy) {
+            IconButton(onClick=grants,enabled=!busy) { Icon(Icons.Rounded.FolderShared,"目录权限") }
+            IconButton(onClick={refresh++},enabled=!busy) { Icon(Icons.Rounded.Refresh,"刷新") }
         }
-        Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.secondaryContainer)) {
-            Column(Modifier.padding(16.dp)) {
-                Text("${rows.size} 份 · 已知大小 "+bytes(ctx,knownSize),style=MaterialTheme.typography.titleMedium)
-                Text("回收文件仍占用空间，不会自动清空。待核对记录禁止永久删除。",style=MaterialTheme.typography.bodySmall)
-            }
+        Column(Modifier.fillMaxWidth().background(heroBrush(),MaterialTheme.shapes.extraLarge).padding(18.dp)) {
+            BlockTitle(Icons.Rounded.RestoreFromTrash,Accent.Mint,"${rows.size} 份文件  ·  "+bytes(ctx,knownSize),
+                if(deletedFolders.isEmpty()) "按已知大小统计，回收站不会自动清空。" else "另有 ${deletedFolders.size} 个文件夹，单独恢复，不参与清空。",solid=true)
         }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (progress.isNotBlank()) TextButton(onClick={ stop=true }) { Text(progress+if(stop) " · 即将停止" else " · 安全停止") }
@@ -78,10 +87,19 @@ internal fun TrashScreen(grants: ()->Unit,back: ()->Unit) {
         if (rows.isNotEmpty()) Row(verticalAlignment=Alignment.CenterVertically) {
             Checkbox(ids.size==rows.size,{ ids=if(it) rows.map { t->t.id }.toSet() else emptySet() },enabled=!busy)
             Text("全选 · 已选 ${ids.size}",Modifier.weight(1f))
-            TextButton(onClick={ preview(rows,true) },enabled=!busy && rows.none { it.pending }) { Text("清空回收站",color=MaterialTheme.colorScheme.error) }
+            TextButton(onClick={ preview(rows,true) },enabled=!busy && rows.none { it.pending }) { Text(if(deletedFolders.isEmpty()) "清空回收站" else "仅清空文件",color=MaterialTheme.colorScheme.error) }
         }
         LazyColumn(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-            if (rows.isEmpty() && !busy && result.isEmpty()) item { Text("回收站为空",Modifier.padding(24.dp)) }
+            items(deletedFolders,key={it.uri}) { item ->
+                Surface(onClick={restoreFolder=item},enabled=!busy,shape=MaterialTheme.shapes.large,color=MaterialTheme.colorScheme.surface) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp),verticalAlignment=Alignment.CenterVertically) {
+                        BlockTitle(Icons.Rounded.Folder,Accent.Gold,"文件夹 · "+folderTitle(item.original!!).substringAfterLast('/'),
+                            folderTitle(item.original),Modifier.weight(1f))
+                        Text("恢复",style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            if (rows.isEmpty() && deletedFolders.isEmpty() && !busy && result.isEmpty()) item { BlockTitle(Icons.Rounded.TaskAlt,Accent.Mint,"回收站为空","移入回收站的文件会在这里显示。",Modifier.padding(20.dp)) }
             items(rows,key={ it.id }) { t ->
                 fun toggle() { ids=if(t.id in ids) ids-t.id else ids+t.id }
                 Card(onClick=::toggle,enabled=!busy,modifier=Modifier.fillMaxWidth(),

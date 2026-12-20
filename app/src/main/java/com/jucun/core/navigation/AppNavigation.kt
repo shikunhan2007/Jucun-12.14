@@ -52,8 +52,8 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
 
     val bottomItems = listOf(
         Triple(Screen.Home.route, "首页", Icons.Rounded.Home),
-        Triple(Screen.Files.route, "文件", Icons.Rounded.Folder),
-        Triple(Screen.Cleanup.route, "智能整理", Icons.Rounded.AutoAwesome),
+        Triple(Screen.Files.route, "我的文件", Icons.Rounded.Folder),
+        Triple(Screen.Cleanup.route, "空间清理", Icons.Rounded.CleaningServices),
         Triple(Screen.Profile.route, "我的", Icons.Rounded.Person)
     )
 
@@ -122,15 +122,14 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
 
             // 首页
             composable(Screen.Home.route) {
-                HomeScreen(shortcut={ navController.navigate("browse/$it") { launchSingleTop=true } },locate=::locate,dao = dao, space = { navController.navigate("space") }, organize = { navController.navigate(Screen.Cleanup.route) }, openScan = ::openResult, scans = { navController.navigate("scans") },
+                HomeScreen(locate=::locate,dao=dao,openScan=::openResult,
+                    scans={ navController.navigate("scans") },
+                    orders={ navController.navigate("orders") },
                     onOpenScanner = {
                         openTool(Screen.Scanner.route,it)
                     },
                     onOpenDuplicate = {
                         openTool(Screen.Duplicate.route,it)
-                    },
-                    onOpenHistory = {
-                        navController.navigate(Screen.CleanupHistory.route)
                     },
                     onOpenSettings = {
                         navController.navigate(Screen.Settings.route)
@@ -142,7 +141,7 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
             composable(Screen.Files.route) {
                 val stack=rememberStack(null)
                 FilesScreen(::locate,positions,dao=dao,openResult=::openResult,directoryStack=stack,
-                    classify={ openTool(Screen.Scanner.route,it) },duplicates={ openTool(Screen.Duplicate.route,it) },
+                    classify={ openTool(Screen.Scanner.route,it) },
                     onBack={ navController.popBackStack() })
             }
             composable("browse/{mode}") { entry ->
@@ -154,7 +153,7 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
                 FilesScreen(::locate,positions,initialTab=when(mode) { "recent"->"最近"; "stars"->"收藏"; else->"目录" },
                     dao=dao,openResult=::openResult,directoryStack=stack,
                     returnAtRoot=mode=="location",
-                    classify={ openTool(Screen.Scanner.route,it) },duplicates={ openTool(Screen.Duplicate.route,it) },
+                    classify={ openTool(Screen.Scanner.route,it) },
                     onBack={ navController.popBackStack() })
             }
 
@@ -163,7 +162,7 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
                 OrganizeHub { route ->
                     when (route) {
                         "duplicates" -> openTool(Screen.Duplicate.route,null)
-                        "classify" -> openTool(Screen.Scanner.route,null)
+                        "logs" -> navController.navigate(Screen.CleanupHistory.route)
                         else -> navController.navigate(route)
                     }
                 }
@@ -177,14 +176,12 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
             // 个人中心
             composable(Screen.Profile.route) {
                 ProfileScreen(
-                    orders = { navController.navigate("orders") }, grants = { navController.navigate("grants") },
-                    onOpenRules = { openTool(Screen.Scanner.route,null) },
+                    grants = { navController.navigate("grants") },
+                    onOpenRules = { navController.navigate("manageRules") },
+                    onUpdates = { navController.navigate("updates") },
                     dao = dao,
                     onOpenFiles = {
                         navController.navigate(Screen.Files.route)
-                    },
-                    onOpenHistory = {
-                        navController.navigate(Screen.CleanupHistory.route)
                     },
                     onOpenSettings = {
                         navController.navigate(Screen.Settings.route)
@@ -200,6 +197,12 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
             }
             composable("orders") {
                 com.jucun.core.scanner.MoveHistory(::locate) { navController.popBackStack() }
+            }
+            composable("manageRules") {
+                com.jucun.core.scanner.RuleManager { navController.popBackStack() }
+            }
+            composable("updates") {
+                com.jucun.core.update.UpdateCenter { navController.popBackStack() }
             }
             composable("grants") {
                 com.jucun.core.scanner.GrantCenter { navController.popBackStack() }
@@ -217,7 +220,7 @@ fun AppNavigation(dao: JucunDao, tools: @Composable () -> Unit) {
             composable(Screen.Duplicate.route) {
                 val folder = navController.previousBackStackEntry?.savedStateHandle?.get<String>("scope")
                     ?.takeIf { it.isNotEmpty() }?.let(android.net.Uri::parse)
-                DuplicateScreen(initialFolder = folder) { navController.popBackStack() }
+                DuplicateScreen(initialFolder = folder, access = { navController.navigate("grants") }) { navController.popBackStack() }
             }
 
             // 清理历史

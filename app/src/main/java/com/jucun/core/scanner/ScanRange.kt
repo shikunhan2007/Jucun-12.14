@@ -1,5 +1,7 @@
 package com.jucun.core.scanner
 
+import androidx.compose.material.icons.rounded.*
+import com.jucun.core.ui.theme.*
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
@@ -20,11 +22,11 @@ internal fun ScanRange(phone: Boolean, roots: List<Uri>, folder: Uri?, enabled: 
     val all = if (phone) "手机里的所有文件" else "已添加的全部文件夹"
     val location = when {
         folder != null -> displayPath(folder).replaceFirst(Regex("^primary:|^/storage/emulated/0/"), "手机 / ")
-        roots.isEmpty() -> "还没选择文件夹"
+        roots.isEmpty() -> "请选择文件夹"
         else -> all
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.Rounded.Folder, null, tint = colors.primary)
+        AccentIcon(Icons.Rounded.Folder,Accent.Gold,40.dp)
         Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
             Text("扫描范围", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
             Text(location, style = MaterialTheme.typography.titleSmall)
@@ -41,14 +43,10 @@ internal fun ScanRange(phone: Boolean, roots: List<Uri>, folder: Uri?, enabled: 
             Text("含子文件夹", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant)
             TextButton(enabled = enabled, onClick = { error = ""; onSelect(null) }) {
-                Text(if (phone) "改为扫描全机" else "改为扫描全部已添加文件夹")
+                Text(if (phone) "扫描全机" else "扫描全部已添加目录")
             }
         }
-    } else Text(when {
-        roots.isEmpty() && phone -> "找不到可读取的文件夹，请检查存储设备。"
-        roots.isEmpty() -> "只会查看你允许访问的文件夹。"
-        phone -> "跳过回收站和无权访问的系统文件夹。"
-        else -> "共 ${roots.size} 个文件夹，包含子文件夹。"
-    }, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    } else if (roots.isEmpty() && phone) Text("没有可读取的文件夹",color=colors.error)
+    else if (!phone && roots.isNotEmpty()) Text("共 " + roots.size + " 个文件夹，含子文件夹",style=MaterialTheme.typography.bodySmall,color=colors.onSurfaceVariant)
     if (error.isNotBlank()) Text(error, color = colors.error)
 }

@@ -1,9 +1,9 @@
 package com.jucun.core.classification
 
 enum class ScanMode(val title: String, val description: String) {
-    FAST("快速", "仅按文件名和本地规则推荐，适合批量初筛。"),
-    SMART("智能", "优先用规则和 BGE，只对难判文档调用 Qwen3。PDF 抽取前 3 页，扫描件识别前 2 页。"),
-    DEEP("深度", "对可读正文逐段使用 Qwen3，扫描版 PDF 逐页识别。适合少量复杂文档。");
+    FAST("快速", "只看文件名，适合快速整理大批文件。"),
+    SMART("智能", "先看文件名，分不清时再读正文或图片里的字。"),
+    DEEP("深度", "用手机上的千问模型细读难分的文档，耗时更长。");
 
     val version get() = "cascade-v1-${name}"
 }

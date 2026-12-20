@@ -14,6 +14,7 @@ internal val moveLock = Mutex()
 
 internal fun identity(value: String): String {
     val u = Uri.parse(value)
+    if (u.isGalleryItem()) return value
     if (u.scheme == "file") return "local:" + filePath(u).absolutePath
     if (u.authority == "com.android.externalstorage.documents") {
         val id = DC.getDocumentId(u)

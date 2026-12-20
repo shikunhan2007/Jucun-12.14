@@ -5,6 +5,7 @@ import java.util.Calendar
 import com.jucun.core.scanner.cosine
 
 private val formats = linkedMapOf(
+    "HTML" to "html", "JS" to "javascript|js", "CSS" to "css",
     "PDF" to "pdf", "Word" to "word|docx?", "PPT" to "pptx?|演示文稿|幻灯片",
     "Excel" to "excel|xlsx?|电子表格", "TXT" to "txt|纯文本", "图片" to "图片|照片|相片",
     "视频" to "视频", "音频" to "音频|音乐", "压缩包" to "压缩包", "文档" to "文档"

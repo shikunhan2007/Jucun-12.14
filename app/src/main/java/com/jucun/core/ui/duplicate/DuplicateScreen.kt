@@ -1,6 +1,10 @@
 package com.jucun.core.ui.duplicate
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import com.jucun.core.ui.theme.*
 import android.net.Uri
+import androidx.compose.foundation.background
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.activity.compose.BackHandler
@@ -23,7 +27,7 @@ import java.util.UUID
 private fun path(uri: String) = displayPath(Uri.parse(uri))
 
 @Composable
-fun DuplicateScreen(initialFolder: Uri? = null, onBusy: (Boolean) -> Unit = {}, onBack: () -> Unit) {
+fun DuplicateScreen(initialFolder: Uri? = null, access: () -> Unit = {}, onBusy: (Boolean) -> Unit = {}, onBack: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val phone = rememberPhoneAccess()
@@ -31,16 +35,17 @@ fun DuplicateScreen(initialFolder: Uri? = null, onBusy: (Boolean) -> Unit = {}, 
     var roots by remember(phone) { mutableStateOf(if (phone) volumes(context).map { Uri.fromFile(it) } else libraryRoots(context)) }
     var busy by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
-    var message by remember(phone) { mutableStateOf("直接核验当前文件内容，无需先分类。") }
+    var message by remember(phone) { mutableStateOf("") }
     var files by remember(phone) { mutableStateOf(emptyList<FileInfo>()) }
     LaunchedEffect(busy) { onBusy(busy) }
     DisposableEffect(Unit) { onDispose { onBusy(false) } }
     BackHandler(enabled = busy) { job?.cancel() }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            TextButton(onClick = onBack,enabled = !busy) { Text("返回") }
-            Text("重复文件", style = MaterialTheme.typography.headlineSmall)
+        SectionHeader("重复文件",onBack,!busy)
+        Column(Modifier.fillMaxWidth().background(heroBrush(),MaterialTheme.shapes.extraLarge).padding(18.dp),
+            verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            BlockTitle(Icons.Rounded.ContentCopy,Accent.Violet,"核对文件内容","同名文件不一定重复，每组至少保留一份。",solid=true)
         }
         Card(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.extraLarge,colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)) {
             Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -51,7 +56,9 @@ fun DuplicateScreen(initialFolder: Uri? = null, onBusy: (Boolean) -> Unit = {}, 
                     message = "范围已更新，请重新查重。"
                 }
                 val targets = folder?.let { listOf(it) } ?: roots
-                if (job == null) Button(modifier = Modifier.fillMaxWidth(),enabled = !busy && targets.isNotEmpty(),onClick = {
+                if (targets.isEmpty()) {
+                    OutlinedButton(onClick=access,modifier=Modifier.fillMaxWidth()) { Text("添加目录或开启手机存储访问") }
+                } else if (job == null) Button(modifier = Modifier.fillMaxWidth(),enabled = !busy && targets.isNotEmpty(),onClick = {
                     busy = true
                     files = emptyList()
                     message = "正在列出文件…"
@@ -60,17 +67,20 @@ fun DuplicateScreen(initialFolder: Uri? = null, onBusy: (Boolean) -> Unit = {}, 
                             val result = FileTreeScanner(context).duplicates(targets) { stage ->
                                 withContext(Dispatchers.Main) { message = stage }
                             }
+                            val excess = withContext(Dispatchers.Default) { duplicateSavings(result.files) }
                             files = result.files
-                            message = "共 ${result.total} 份文件 · ${result.groups} 组重复" +
-                                if (result.skipped > 0) " · 跳过 ${result.skipped} 项，结果不完整" else ""
+                            message = "已核对 ${result.total} 份文件，发现 ${result.groups} 组重复" +
+                                if (result.groups > 0) "\n每组保留一份，预计可清理 " +
+                                    android.text.format.Formatter.formatFileSize(context,excess) else ""
+                            message += if (result.skipped > 0) " · 跳过 ${result.skipped} 项，结果不完整" else ""
                         } catch (e: CancellationException) { message = "查重已取消，未移动文件" }
                         catch (e: Exception) { message = friendly(e) }
                         finally { busy = false; job = null }
                     }
-                }) { Text(if (folder == null) "全部查重" else "查重此文件夹") }
+                }) { Icon(Icons.Rounded.Search,null); Spacer(Modifier.width(6.dp)); Text(if (folder == null) "全部查重" else "查重此文件夹") }
                 else OutlinedButton(onClick = { job?.cancel() }) { Text("取消查重") }
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(message,style = MaterialTheme.typography.bodyMedium)
+                if(message.isNotBlank()) Text(message,style = MaterialTheme.typography.bodyMedium)
             }
         }
         SafetyPanel(files,!busy,{ busy = it }) { removed ->
@@ -167,7 +177,7 @@ internal fun SafetyPanel(files: List<FileInfo>, enabled: Boolean, setBusy: (Bool
             title = { Text("确认移入回收站？") },
             text = {
                 Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                    Text("仍占用空间，可在「智能整理 → 回收站」恢复。")
+                    Text("仍占用空间，可在「空间清理 → 回收站」恢复。")
                     if (confirm) files.filter { it.uri in selected }.forEach { Text(path(it.uri)) }
 
                 }

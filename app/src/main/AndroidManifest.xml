@@ -12,6 +12,8 @@
         android:name="com.jucun.core.permission.UPDATE_BRIDGE"
         android:protectionLevel="signature" />
 
+    <uses-permission android:name="com.jucun.core.permission.UPDATE_BRIDGE" />
+
     <queries>
         <package android:name="com.jucun.update" />
     </queries>
@@ -20,9 +22,9 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@mipmap/jucun_launcher"
         android:label="@string/app_name"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:roundIcon="@mipmap/jucun_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.Jucun">
 

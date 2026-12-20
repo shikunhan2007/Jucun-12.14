@@ -8,18 +8,26 @@ plugins {
 android {
     namespace = "com.jucun.core"
     compileSdk = 36
-    androidResources { noCompress += "gguf" }
+    androidResources { ignoreAssetsPatterns.add("*.gguf") }
 
     defaultConfig {
         applicationId = "com.jucun.core"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 4
+        versionName = "1.3"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    // Keep universal APKs available. Each split is also a complete standalone APK.
+    packaging.jniLibs.useLegacyPackaging = true
+    splits.abi {
+        isEnable = providers.gradleProperty("jucunSplits").orNull == "true"
+        reset()
+        include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+        isUniversalApk = true
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -27,6 +35,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        // Locally signed, optimized competition build. Production signing stays separate.
+        create("demo") {
+            initWith(getByName("release"))
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
     compileOptions {

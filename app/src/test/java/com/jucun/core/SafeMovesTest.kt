@@ -73,6 +73,25 @@ class SafeMovesTest {
         app().restore(ticket)
         assertArrayEquals(bytes,src.readBytes())
     }
+    @Test fun undoAfterFolderRenamedAndRestarted() {
+        val t=app().send(info(src),"batch",dest.path)
+        app().markSynced(t)
+        val other=temp.root.resolve("新文件夹")
+        applyFolderChange(FolderChange(dest,other,FolderAction.RENAME,folderSnapshot(dest),"test")) {}
+        repeat(2) {
+            app().shiftFolder { value ->
+                if(value==dest.path || value.startsWith(dest.path+File.separator)) other.path+value.removePrefix(dest.path)
+                else value
+            }
+        }
+        val reloaded=app().tickets().single()
+        assertEquals(other.path,reloaded.to)
+        assertArrayEquals(bytes,File(reloaded.moved).readBytes())
+        app().restore(reloaded)
+        assertArrayEquals(bytes,src.readBytes())
+        assertTrue(app().tickets().isEmpty())
+    }
+
     @Test fun noOverwriteOnMoveOrRestore() {
         val collision = File(dest,src.name).apply { writeText("existing") }
         rejects { app().send(info(src),"a",dest.path) }

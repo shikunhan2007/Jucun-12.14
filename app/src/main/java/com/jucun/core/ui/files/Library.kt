@@ -18,6 +18,7 @@ internal fun FileInfo.kind(): String {
     val ext = name.substringAfterLast('.',"").lowercase()
     return when {
         folder -> "目录"
+        searchExt() in com.jucun.core.extraction.WebText.extensions -> searchExt().uppercase()
         type.startsWith("image/") || ext in listOf("jpg","jpeg","png","heic","webp","gif","bmp") -> "图片"
         type.startsWith("video/") || ext in listOf("mp4","mkv","mov","avi") -> "视频"
         type.startsWith("audio/") || ext in listOf("mp3","wav","m4a","flac") -> "音频"

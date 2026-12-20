@@ -71,7 +71,7 @@ private suspend fun compareBodies(context: Context, session: SearchSession, list
     session.checked += batch.size
 }
 
-internal val searchable = setOf("pdf","doc","docx","pptx","xlsx","txt","md","markdown")
+internal val searchable = setOf("pdf","doc","docx","pptx","xlsx","txt","md","markdown") + com.jucun.core.extraction.WebText.extensions + com.jucun.core.extraction.ImageText.extensions
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -106,7 +106,7 @@ internal fun SearchTools(session: SearchSession, documents: List<FileInfo>, enab
                         session.replace(session.original)
                         session.note = ""
                     }) { Text("恢复原条件") }
-                    else if (QwenEngine.supported()) TextButton(enabled = enabled, onClick = {
+                    else if (QwenEngine.supported() && QwenEngine.installed(context)) TextButton(enabled = enabled, onClick = {
                         runSearch("正在提取关键词…") {
                             val words = refine(context,intent.terms)
                             if (words == null) session.note = "没找到更合适的关键词，仍按原条件搜索"

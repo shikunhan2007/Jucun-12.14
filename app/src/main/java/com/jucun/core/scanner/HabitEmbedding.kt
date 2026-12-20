@@ -58,6 +58,7 @@ internal class HabitEmbeddings(context: Context) : AutoCloseable {
     internal suspend fun readSample(file: FileInfo): String? {
         val uri = Uri.parse(file.uri)
         val ext = file.name.substringAfterLast('.', "").substringBefore(" (").lowercase()
+        if (ext in com.jucun.core.extraction.WebText.extensions) return com.jucun.core.extraction.WebText.read(app, uri, ext)
         if (ext == "txt" || ext == "md" || ext == "markdown") {
             return app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
                 val chars = CharArray(4096)
@@ -70,6 +71,7 @@ internal class HabitEmbeddings(context: Context) : AutoCloseable {
                 String(chars, 0, n).takeUnless { text -> '\u0000' in text || '\ufffd' in text }
             }
         }
+        if (com.jucun.core.extraction.ImageText.supports(file.name, file.mimeType)) return com.jucun.core.extraction.ImageText.read(app, uri)
         if (file.size !in 1L..(24L * 1024 * 1024)) return null
         return when (ext) {
             "doc", "docx" -> DocxTextExtractor.inspect(app, uri, legacyExtension = ext == "doc").let {

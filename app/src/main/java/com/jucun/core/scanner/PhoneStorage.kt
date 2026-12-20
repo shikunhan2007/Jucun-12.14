@@ -33,7 +33,10 @@ internal fun volumes(ctx: Context): List<File> {
 }
 
 internal fun filePath(u: Uri) = File(requireNotNull(u.path))
+internal fun Uri.isGalleryItem() = scheme == "content" && !DocumentsContract.isTreeUri(this)
+
 internal fun displayPath(u: Uri): String = when {
+    u.isGalleryItem() -> "图库所选图片"
     u.scheme == "file" -> filePath(u).absolutePath
     u.pathSegments.size == 2 -> DocumentsContract.getTreeDocumentId(u)
     else -> DocumentsContract.getDocumentId(u)
@@ -98,7 +101,7 @@ internal fun PhoneDirectoryAction(label: String, enabled: Boolean, compact: Bool
     var ready by remember { mutableStateOf(false) }
     val open = { current = null; opened = true }
     if (compact) TextButton(enabled = enabled, onClick = open) { Text(label) }
-    else Button(enabled = enabled, onClick = open) { Text(label) }
+    else Button(modifier=Modifier.fillMaxWidth().heightIn(min=50.dp),enabled = enabled, onClick = open) { Text(label) }
     if (!opened) return
     LaunchedEffect(current) {
         ready = false

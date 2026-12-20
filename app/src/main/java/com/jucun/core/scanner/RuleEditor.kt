@@ -1,8 +1,19 @@
 package com.jucun.core.scanner
 
 import android.content.Context
-import android.content.Intent
-import android.provider.DocumentsContract
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import com.jucun.core.ui.theme.Accent
+import com.jucun.core.ui.theme.AccentIcon
+import kotlinx.coroutines.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -23,113 +34,196 @@ internal fun readRules(context: Context): List<CustomRule> = runCatching {
     val data = JSONArray(prefs.getString(if (modern) "tree2" else "rules","[]"))
     val rows = List(data.length()) { i ->
         val row = data.getJSONObject(i)
-        CustomRule(row.getString("name"),row.getString("terms"),row.optString("parent"),row.optString("origin"))
+        CustomRule(row.getString("name"),row.getString("terms"),row.optString("parent"),row.optString("origin"),
+            if (row.has("purpose")) row.getString("purpose") else null,
+            if (row.has("examples")) row.getString("examples") else null)
     }
-    if (modern && StandardRules.valid(rows)) rows else StandardRules.migrate(rows)
-}.getOrDefault(StandardRules.defaults)
+    val rules = if (modern && StandardRules.valid(rows)) rows else StandardRules.migrate(rows)
+    StandardRules.sharedRules(rules)
+}.getOrElse { StandardRules.defaults }
+
+private fun saveRules(context: Context, rules: List<CustomRule>): Boolean {
+    val data = JSONArray()
+    rules.forEach { data.put(JSONObject().put("name",it.name).put("terms",it.terms)
+        .put("parent",it.parent).put("origin",it.origin).put("purpose",it.purpose).put("examples",it.examples)) }
+    return store(context).edit().putString("tree2",data.toString()).commit()
+}
 
 @Composable
-internal fun RuleEditor(rules: List<CustomRule>, enabled: Boolean, onAccessChange: () -> Unit, onChange: (List<CustomRule>) -> Unit) {
-    val context = LocalContext.current
-    val roots = rules.filter { it.parent.isEmpty() }
-    var open by remember { mutableStateOf(false) }
-    var branch by remember { mutableStateOf("") }
-    var editing by remember { mutableIntStateOf(-2) }
-    var parent by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var terms by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
-    var permissions by remember { mutableStateOf(false) }
-    var refresh by remember { mutableIntStateOf(0) }
-    fun edit(rule: CustomRule?, group: String = "") {
-        parent = rule?.parent ?: group
-        name = rule?.name.orEmpty()
-        terms = rule?.terms.orEmpty()
-        editing = if (rule == null) -1 else rules.indexOf(rule)
-        deleting = false
-        error = ""
+internal fun SectionHeader(title: String, back: () -> Unit, enabled: Boolean = true,
+                           end: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+        IconButton(onClick=back,enabled=enabled) { Icon(Icons.AutoMirrored.Rounded.ArrowBack,"返回") }
+        Text(title,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
+        end()
     }
-    fun save(next: List<CustomRule>) {
-        if (!StandardRules.valid(next)) {
-            error = "请至少保留一个一级分类，同一层级下名称不能重复"
-            return
+}
+
+@Composable
+internal fun RuleLink(rules: List<CustomRule>, enabled: Boolean, open: ()->Unit) {
+    val count = rules.count { it.parent.isEmpty() }
+    Surface(onClick=open, enabled=enabled, shape=MaterialTheme.shapes.large, color=MaterialTheme.colorScheme.surface) {
+        Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+            AccentIcon(Icons.Rounded.Category,Accent.Violet)
+            Column(Modifier.weight(1f)) {
+                Text("分类管理",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.Bold)
+                Text("$count 个一级分类 · ${rules.size-count} 个二级分类",style=MaterialTheme.typography.bodySmall,
+                    color=MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Icon(Icons.Rounded.ChevronRight,null)
         }
-        val data = JSONArray()
-        next.forEach { data.put(JSONObject().put("name",it.name).put("terms",it.terms)
-            .put("parent",it.parent).put("origin",it.origin)) }
-        if (store(context).edit().putString("tree2",data.toString()).commit()) {
-            editing = -2
-            branch = parent.ifEmpty { if (deleting) "" else name.trim() }
-            onChange(next)
-        } else error = "未能保存，请检查存储空间"
     }
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp)) {
-            Text("我的分类 · ${roots.size} 个一级 / ${rules.size - roots.size} 个二级",style = MaterialTheme.typography.titleMedium)
-            Text(roots.joinToString(" · ") { it.name },maxLines = 2,style = MaterialTheme.typography.bodyMedium)
-            TextButton(enabled = enabled,onClick = { open = !open }) { Text(if (open) "收起分类" else "管理分类与关键词") }
-            if (open) {
-                roots.forEach { root ->
-                    val children = rules.filter { it.parent == root.name }
-                    HorizontalDivider()
-                    Row(Modifier.fillMaxWidth()) {
-                        TextButton(modifier = Modifier.weight(1f), enabled = enabled,onClick = {
-                            branch = if (branch == root.name) "" else root.name
-                        }) { Text((if (branch == root.name) "▾ " else "▸ ") + root.name + "（${children.size}）") }
-                        TextButton(enabled = enabled,onClick = { edit(root) }) { Text("编辑") }
-                    }
-                    if (branch == root.name) Column(Modifier.padding(start = 14.dp)) {
-                        children.forEach { sub ->
-                            TextButton(enabled = enabled,onClick = { edit(sub) }) {
-                                Text(sub.name,Modifier.weight(1f))
-                                Text("编辑")
-                            }
+}
+
+@Composable
+internal fun RuleManager(back: () -> Unit) {
+    val context=LocalContext.current
+    var rules by remember { mutableStateOf(readRules(context)) }
+    val roots=rules.filter { it.parent.isEmpty() }
+    val c=MaterialTheme.colorScheme
+    val t=MaterialTheme.typography
+    var branch by rememberSaveable { mutableStateOf("") }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var parent by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf("") }
+    var saving by remember { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
+    fun edit(rule: CustomRule?, group:String="") {
+        error=""
+        parent=rule?.parent ?: group
+        selected=rule?.label.orEmpty()
+    }
+    val active=selected
+    BackHandler { if (!saving) { if (active!=null) selected=null else back() } }
+    if (active != null) {
+        val index=rules.indexOfFirst { it.label==active }
+        val old=rules.getOrNull(index)
+        val title=(if(old==null) "添加" else "编辑") + (if(parent.isEmpty()) "一级分类" else "二级分类")
+        var name by rememberSaveable(active) { mutableStateOf(old?.name.orEmpty()) }
+        var terms by rememberSaveable(active) { mutableStateOf(old?.terms.orEmpty()) }
+        var purpose by rememberSaveable(active) { mutableStateOf(old?.usage.orEmpty()) }
+        var examples by rememberSaveable(active) { mutableStateOf(old?.titles.orEmpty()) }
+        fun commit(remove: Boolean) {
+            if (saving) return
+            val proposed=CustomRule(name.trim(),terms.trim(),parent,old?.origin.orEmpty(),
+                purpose.trim().takeUnless { it==old?.usage.orEmpty() } ?: old?.purpose,
+                examples.trim().takeUnless { it==old?.titles.orEmpty() } ?: old?.examples)
+            if (!remove && !proposed.valid()) {
+                error="分类名需 1–48 字，不能包含路径符号或使用保留名称。"
+                return
+            }
+            val next=StandardRules.update(rules,index,if(remove) null else proposed)
+            if (!StandardRules.valid(next)) {
+                error="同一层级不能重名，请至少保留一个一级分类。"
+                return
+            }
+            saving=true
+            scope.launch {
+                val ok=withContext(Dispatchers.IO) { runCatching { saveRules(context,next) }.getOrDefault(false) }
+                saving=false
+                if(ok) {
+                    rules=next
+                    branch=parent.ifBlank { if (remove) "" else proposed.name }
+                    expanded=parent.isNotEmpty()
+                    selected=null
+                } else error="保存失败，请检查剩余空间后再试。"
+            }
+        }
+        var extra by rememberSaveable(active) { mutableStateOf("") }
+        Column(Modifier.fillMaxSize().imePadding()) {
+            SectionHeader(title,{ selected=null },!saving) {
+                if(old!=null) IconButton(enabled=!saving,onClick={ deleting=true }) {
+                    Icon(Icons.Rounded.DeleteOutline,"移除分类",tint=c.error)
+                }
+            }
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal=16.dp),
+                verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                if(parent.isNotBlank()) Surface(shape=MaterialTheme.shapes.medium,color=c.primaryContainer.copy(alpha=.48f)) {
+                    Text("所属一级分类    $parent",Modifier.fillMaxWidth().padding(14.dp),style=t.titleSmall)
+                }
+                Surface(shape=MaterialTheme.shapes.large,color=c.surface) {
+                    Column(Modifier.padding(16.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                        OutlinedTextField(name,{ if(it.length<=48) name=it },Modifier.fillMaxWidth(),enabled=!saving,
+                            label={ Text("分类名称") },singleLine=true)
+                        OutlinedTextField(terms,{ if(it.length<=1024) terms=it },Modifier.fillMaxWidth(),enabled=!saving,
+                            label={ Text("识别关键词") },placeholder={ Text("多个关键词用逗号隔开") },maxLines=5)
+                        OutlinedTextField(purpose,{ if(it.length<=512) purpose=it },Modifier.fillMaxWidth(),enabled=!saving,
+                            label={ Text("用途描述") },placeholder={ Text("这类文件通常用来做什么？") },minLines=2,maxLines=5)
+                        OutlinedTextField(examples,{ if(it.length<=1024) examples=it },Modifier.fillMaxWidth(),enabled=!saving,
+                            label={ Text("示例标题") },placeholder={ Text("每行一个文件标题") },minLines=3,maxLines=6)
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            OutlinedTextField(extra,{ if(it.length<=100) extra=it },Modifier.weight(1f),singleLine=true,
+                                enabled=!saving,placeholder={ Text("新示例") })
+                            TextButton(enabled=!saving && extra.isNotBlank() && extra.length+examples.length<1024,
+                                onClick={ examples=(examples.trimEnd()+"\n"+extra.trim()).trim(); extra="" }) { Text("添加示例") }
                         }
-                        TextButton(enabled = enabled,onClick = { edit(null,root.name) }) { Text("＋ 添加二级分类") }
                     }
                 }
-                TextButton(enabled = enabled,onClick = { edit(null) }) { Text("＋ 添加一级分类") }
-                if (!rememberPhoneAccess()) TextButton(enabled = enabled,onClick = { permissions = true }) { Text("管理目录授权") }
+                Text("新规则在下次扫描时生效，不会移动或删除已有文件。",style=t.bodySmall,color=c.onSurfaceVariant)
+                Spacer(Modifier.height(4.dp))
+            }
+            if(error.isNotEmpty()) Text(error,Modifier.padding(horizontal=18.dp),color=c.error)
+            Button(enabled=!saving,onClick={
+                if(extra.isNotBlank()) {
+                    if(extra.length+examples.length>=1024) { error="示例标题最多 1024 字"; return@Button }
+                    examples=(examples.trimEnd()+"\n"+extra.trim()).trim()
+                    extra=""
+                }
+                commit(false)
+            },modifier=Modifier.fillMaxWidth().padding(16.dp).heightIn(min=48.dp)) { Text(if(saving) "正在保存…" else "保存") }
+        }
+        if(deleting && old!=null) AlertDialog(onDismissRequest={deleting=false},
+            title={Text("移除分类？")},text={Text("将移除「${old.name}」"+(if(parent.isBlank()) "及其全部二级分类" else "")+"，原文件不变。")},
+            confirmButton={TextButton(onClick={deleting=false;commit(true)}){Text("确认移除",color=c.error)}},
+            dismissButton={TextButton(onClick={deleting=false}){Text("取消")}})
+        return
+    }
+    Column(Modifier.fillMaxSize()) {
+        SectionHeader("分类管理",back)
+        LazyColumn(contentPadding=PaddingValues(16.dp,6.dp,16.dp,28.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+            item {
+                Text("${roots.size} 个一级分类 · ${rules.size-roots.size} 个二级分类",style=t.bodyMedium,color=c.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                FilledTonalButton(onClick={edit(null)}) {
+                    Icon(Icons.Rounded.Add,null); Text(" 添加一级分类")
+                }
+            }
+            items(roots,key={it.name}) { root ->
+                val children=rules.filter { it.parent==root.name }
+                val open=branch==root.name
+                Surface(shape=MaterialTheme.shapes.large,color=c.surface) {
+                    Column {
+                        Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth().clickable {
+                            branch=if(open) "" else root.name; expanded=false
+                        }.padding(start=14.dp,end=4.dp,top=6.dp,bottom=6.dp)) {
+                            Icon(if(open) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight,null,tint=c.primary)
+                            Text(root.name,Modifier.padding(horizontal=8.dp).weight(1f),style=t.titleMedium,fontWeight=FontWeight.Bold)
+                            Text("${children.size} 个子分类",style=t.bodySmall,color=c.onSurfaceVariant)
+                            IconButton(onClick={edit(root)}) { Icon(Icons.Rounded.Edit,"编辑${root.name}",Modifier.size(19.dp)) }
+                        }
+                        if(open) Surface(Modifier.padding(start=10.dp,end=10.dp,bottom=10.dp),
+                            shape=MaterialTheme.shapes.medium,color=c.primary.copy(alpha=.055f)) {
+                            Column(Modifier.fillMaxWidth()) {
+                                TextButton(onClick={ edit(null,root.name) }) { Icon(Icons.Rounded.Add,null);Text(" 添加二级分类") }
+                                (if(expanded) children else children.take(3)).forEach { child ->
+                                    HorizontalDivider(Modifier.padding(horizontal=14.dp),color=c.outlineVariant.copy(alpha=.45f))
+                                    Row(Modifier.fillMaxWidth().clickable { edit(child) }.padding(14.dp),
+                                        verticalAlignment=Alignment.CenterVertically) {
+                                        Text(child.name,Modifier.weight(1f),style=t.bodyLarge)
+                                        Icon(Icons.Rounded.ChevronRight,"编辑${child.name}",tint=c.onSurfaceVariant)
+                                    }
+                                }
+                                if(children.size>3) TextButton(onClick={expanded=!expanded}) {
+                                    Text(if(expanded) "收起" else "查看其余 ${children.size-3} 项")
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
-    if (editing >= -1) AlertDialog(onDismissRequest = { editing = -2 },
-        title = { Text(if (deleting) "确认移除分类？" else if (parent.isEmpty()) "一级分类" else "$parent · 二级分类") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (!deleting) {
-                OutlinedTextField(name,{ name = it },singleLine = true,label = { Text("分类名称") })
-                OutlinedTextField(terms,{ terms = it },maxLines = 6,label = { Text("关键词，用逗号分隔") })
-                if (editing >= 0) TextButton(onClick = { deleting = true; error = "" }) { Text("移除分类") }
-            } else {
-                Text("移除「${rules[editing].name}」" + if (parent.isEmpty()) "及其全部二级分类？" else "？")
-            }
-            Text("修改会清空扫描预览，不会移动、改名或删除文件。")
-            if (error.isNotEmpty()) Text(error,color = MaterialTheme.colorScheme.error)
-        } },
-        confirmButton = { TextButton(onClick = {
-            val r = CustomRule(name.trim(),terms.trim(),parent,rules.getOrNull(editing)?.origin.orEmpty())
-            if (!deleting && !r.valid()) error = "请输入有效分类名（1–48 字），关键词不超过 1024 字"
-            else save(StandardRules.update(rules,editing,if (deleting) null else r))
-        }) { Text(if (deleting) "确认移除" else "保存") } },
-        dismissButton = { TextButton(onClick = { editing = -2 }) { Text("取消") } })
-    if (permissions) AlertDialog(onDismissRequest = { permissions = false },title = { Text("矩存的目录授权") },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) {
-            Text("撤销长期授权不会删除文件。下次访问或撤销移动时需重新授权。")
-            val resolver = context.contentResolver
-            val grants = remember(refresh) { resolver.persistedUriPermissions.filter { DocumentsContract.isTreeUri(it.uri) } }
-            if (grants.isEmpty()) Text("暂无长期目录授权")
-            grants.forEach { grant ->
-                Text(DocumentsContract.getTreeDocumentId(grant.uri))
-                TextButton(onClick = {
-                    try {
-                        resolver.releasePersistableUriPermission(grant.uri,
-                            (if (grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
-                            (if (grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0))
-                        refresh++
-                        onAccessChange()
-                    } catch (_: SecurityException) { refresh++ }
-                }) { Text(if (grant.isWritePermission) "撤销读写授权" else "撤销读取授权") }
-            }
-        } },confirmButton = { TextButton(onClick = { permissions = false }) { Text("关闭") } })
 }

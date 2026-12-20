@@ -139,7 +139,7 @@ internal fun rememberAssistantCard(dao: JucunDao, scan: (Uri?) -> Unit, duplicat
         checking = true
         try {
             val pinned=daily ?: prefs.getString("scope",null)
-            val tasks=dao.history().map { it.session }.filter { it.status=="COMPLETED" }
+            val tasks=dao.history().map { it.session }.filter { it.status=="COMPLETED" && !android.net.Uri.parse(it.treeUri).isGalleryItem() }
             val task=if(pinned==null) tasks.firstOrNull() else tasks.firstOrNull { it.selectedDomainsSnapshot==pinned }
             session=task
             locations=task?.roots().orEmpty().joinToString("、") { displayPath(it) }
@@ -408,13 +408,17 @@ private fun ReviewDialog(
     val t = MaterialTheme.typography
     val context = LocalContext.current
     val sections = remember(visible) { reviewSections(visible) }
-    val folders=remember(visible) { visible.map { it.parent }.filter { it.isNotBlank() }.distinct() }
+    val locations=remember(visible) { visible.map { it.parent }.filter { it.isNotBlank() }.distinct() }
+    val copies=remember(visible) { visible.filter { it.group!=null && it.reasons.any { r -> r=="内容重复" || r=="重复下载" } } }
+    val copyLocations=remember(copies) { copies.map { it.parent }.filter { it.isNotBlank() }.distinct() }
     var action by remember { mutableStateOf("") }
     fun pick(which:String) {
-        if(folders.size!=1) action=which
-        else (if(which=="分类") scan else duplicates)(Uri.parse(folders.single()))
+        val dirs=if(which=="分类") locations else copyLocations
+        if(dirs.size!=1) action=which
+        else (if(which=="分类") scan else duplicates)(Uri.parse(dirs.single()))
     }
     if(action.isNotEmpty()) {
+        val folders=if(action=="分类") locations else copyLocations
         val launch=if(action=="分类") scan else duplicates
         AlertDialog(onDismissRequest={ action="" },title={ Text("选择"+action+"范围") },text={
             LazyColumn(Modifier.heightIn(max=360.dp)) {
@@ -479,6 +483,9 @@ private fun ReviewDialog(
             }
         },
         confirmButton = { Button(onClick = { pick("分类") }) { Text("去分类") } },
-        dismissButton = { TextButton(onClick = { pick("查重") }) { Text("去查重") } }
+        dismissButton = {
+            if(copies.isNotEmpty()) TextButton(onClick={pick("查重")}) { Text("核对这些副本") }
+            else TextButton(onClick=onDismiss) { Text("关闭") }
+        }
     )
 }

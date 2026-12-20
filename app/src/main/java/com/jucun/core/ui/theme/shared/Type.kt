@@ -9,20 +9,21 @@ import androidx.compose.ui.unit.sp
 
 // 默认字体配置
 val Typography = Typography(
-    headlineMedium = TextStyle(fontSize=27.sp,lineHeight=36.sp,fontWeight=FontWeight.Bold),
-    headlineSmall = TextStyle(fontSize=24.sp,lineHeight=32.sp,fontWeight=FontWeight.Bold),
-    titleLarge = TextStyle(fontSize=21.sp,lineHeight=30.sp,fontWeight=FontWeight.SemiBold),
-    titleMedium = TextStyle(fontSize=16.sp,lineHeight=24.sp,fontWeight=FontWeight.SemiBold),
-    titleSmall = TextStyle(fontSize=14.sp,lineHeight=21.sp,fontWeight=FontWeight.SemiBold),
-    bodyMedium = TextStyle(fontSize=14.sp,lineHeight=22.sp),
-    bodySmall = TextStyle(fontSize=12.sp,lineHeight=19.sp),
+    headlineMedium = TextStyle(fontSize=23.sp,lineHeight=31.sp,fontWeight=FontWeight.Bold),
+    headlineSmall = TextStyle(fontSize=20.sp,lineHeight=28.sp,fontWeight=FontWeight.Bold),
+    titleLarge = TextStyle(fontSize=18.sp,lineHeight=25.sp,fontWeight=FontWeight.SemiBold),
+    titleMedium = TextStyle(fontSize=16.sp,lineHeight=22.sp,fontWeight=FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize=15.sp,lineHeight=21.sp,fontWeight=FontWeight.SemiBold),
+    bodyMedium = TextStyle(fontSize=14.sp,lineHeight=21.sp),
+    bodySmall = TextStyle(fontSize=13.sp,lineHeight=19.sp),
     labelLarge = TextStyle(fontSize=14.sp,lineHeight=20.sp,fontWeight=FontWeight.Medium),
-    labelMedium = TextStyle(fontSize=12.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium),
+    labelSmall = TextStyle(fontSize=12.sp,lineHeight=17.sp,fontWeight=FontWeight.Medium),
+    labelMedium = TextStyle(fontSize=13.sp,lineHeight=18.sp,fontWeight=FontWeight.Medium),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.Default,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 24.sp,
+        fontSize = 15.sp,
+        lineHeight = 22.sp,
         letterSpacing = 0.sp
     )
 )

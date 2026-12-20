@@ -1,6 +1,8 @@
 
 package com.jucun.core.ui.settings
 
+import androidx.compose.material.icons.rounded.*
+import com.jucun.core.ui.theme.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -87,10 +89,15 @@ fun SettingsScreen(
                 .padding(20.dp)
         ) {
 
-            Text(
-                "界面设置",
-                style = MaterialTheme.typography.titleLarge
-            )
+            Surface(shape=MaterialTheme.shapes.extraLarge,color=MaterialTheme.colorScheme.surface) {
+                Column(Modifier.fillMaxWidth().padding(18.dp),verticalArrangement=Arrangement.spacedBy(16.dp)) {
+                    BlockTitle(Icons.Rounded.VerifiedUser,Accent.Mint,"隐私与权限","文件内容在本机处理",solid=true)
+                    BlockTitle(Icons.Rounded.PhoneAndroid,Accent.Blue,"矩存主应用","没有直接联网权限。只在你确认后移动或清理文件。")
+                    BlockTitle(Icons.Rounded.CloudDownload,Accent.Sky,"矩存更新","可联网下载模型，不申请全盘文件权限。手动导入仅访问你选中的文件。")
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            BlockTitle(Icons.Rounded.Palette,Accent.Violet,"界面设置")
 
             Spacer(Modifier.height(12.dp))
 
@@ -108,6 +115,12 @@ fun SettingsScreen(
                     color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface) {
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp),
                         verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                        AccentIcon(when(value) {
+                            "SYSTEM" -> Icons.Rounded.BrightnessAuto
+                            "DARK" -> Icons.Rounded.DarkMode
+                            else -> Icons.Rounded.LightMode
+                        },when(value) { "DARK"->Accent.Violet; "LIGHT"->Accent.Gold; else->Accent.Sky },32.dp)
+                        Spacer(Modifier.width(12.dp))
                         Text(label, Modifier.weight(1f))
                         RadioButton(selected = active, onClick = null)
                     }
@@ -175,10 +188,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(vertical = 16.dp)
             )
 
-            Text(
-                "通知设置",
-                style = MaterialTheme.typography.titleLarge
-            )
+            BlockTitle(Icons.Rounded.Notifications,Accent.Gold,"通知设置")
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -200,10 +210,7 @@ fun SettingsScreen(
                 modifier = Modifier.padding(vertical = 16.dp)
             )
 
-            Text(
-                "个人资料",
-                style = MaterialTheme.typography.titleLarge
-            )
+            BlockTitle(Icons.Rounded.Person,Accent.Blue,"个人资料")
 
             Spacer(Modifier.height(12.dp))
 

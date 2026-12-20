@@ -67,6 +67,7 @@ internal class Recovery(private val ctx: Context, val docs: SafDocuments = SafDo
     }
 
     suspend fun restore(t: Ticket,dir: String? = null): String {
+        if(!t.trash) check(!isBin(t.from) && !isBin(t.to)) { "请先在回收站恢复对应文件夹" }
         if (dir != null) check(!isBin(dir) && Uri.parse(dir).scheme == Uri.parse(t.to).scheme &&
             Uri.parse(dir).authority == Uri.parse(t.to).authority) { "请选择同一存储服务下的普通目录" }
         val result = journal.restore(t,retain=true,directory=dir)
@@ -90,6 +91,7 @@ internal class Recovery(private val ctx: Context, val docs: SafDocuments = SafDo
 
     // Only repair metadata when the actual file can be identified unambiguously.
     suspend fun reconcile(): Int {
+        FolderCatalog(ctx).reconcile()
         var unresolved = 0
         for (t in journal.tickets().filter { it.pending }) {
             currentCoroutineContext().ensureActive()

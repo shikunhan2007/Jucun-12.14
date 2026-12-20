@@ -5,6 +5,8 @@ plugins {
 }
 
 android {
+    sourceSets["main"].java.srcDir("../app/src/main/java/com/jucun/core/ui/theme/shared")
+    sourceSets["main"].java.srcDir("../app/src/main/java/com/jucun/core/update/protocol")
     namespace = "com.jucun.update"
     compileSdk = 36
 
@@ -12,8 +14,8 @@ android {
         applicationId = "com.jucun.update"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -25,6 +27,14 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        // Locally signed, optimized competition build. Production signing stays separate.
+        create("demo") {
+            initWith(getByName("release"))
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
     compileOptions {
@@ -49,6 +59,7 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation(libs.androidx.material.icons.extended)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

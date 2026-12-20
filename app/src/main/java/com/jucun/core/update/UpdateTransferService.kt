@@ -1,6 +1,9 @@
 package com.jucun.core.update
 
 import android.app.Service
+import com.jucun.core.settings.SettingsPreferences
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
@@ -11,17 +14,12 @@ import android.os.Message
 import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
-import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
-import java.security.MessageDigest
 import java.util.concurrent.Executors
-import java.util.zip.ZipFile
 
 /**
  * 核心 APK 的更新数据接收入口。
  *
- * 只接收更新 APK 主动发送的 ZIP 数据包，不提供核心 APK 用户文件、
+ * 接收更新 APK 主动发送的模型或 ZIP 数据包，不提供核心 APK 用户文件、
  * OCR 结果、分类记录或 Room 数据库的读取接口。
  *
  * 数据包先写入核心 APK 私有目录中的临时文件，完成 SHA-256、
@@ -55,12 +53,44 @@ class UpdateTransferService : Service() {
         }
 
         when (message.what) {
-            MSG_PING -> reply(
-                message,
-                RESULT_OK,
-                "核心 APK 已响应；签名身份验证通过",
-                OP_PING
-            )
+            MSG_PING -> {
+                val request = Message.obtain(message)
+                worker.execute {
+                    try {
+                        val style = runCatching { runBlocking { SettingsPreferences(this@UpdateTransferService).settings.first() } }.getOrNull()
+                        reply(request, RESULT_OK, "已连接矩存，签名验证通过", OP_PING, style)
+                    } finally { request.recycle() }
+                }
+            }
+
+            MSG_MODEL -> {
+                val fd = getParcelFileDescriptor(message.data, KEY_PAYLOAD_PFD)
+                    ?: return reply(message, RESULT_BAD_REQUEST, "无法读取模型", "model")
+                val request = Message.obtain(message)
+                worker.execute {
+                    try {
+                        ParcelFileDescriptor.AutoCloseInputStream(fd).use {
+                            var last = -1
+                            com.jucun.core.classification.QwenEngine.receive(this, it) { count ->
+                                val pct = (count * 100 / com.jucun.protocol.ModelSpec.SIZE).toInt()
+                                if (pct != last && pct < 100) {
+                                    last = pct
+                                    runCatching { request.replyTo?.send(Message.obtain(null,
+                                        com.jucun.protocol.ModelSpec.PROGRESS, pct, 0)) }
+                                }
+                            }
+                        }
+                        reply(request, RESULT_OK, "增强模型已安装", "model")
+                    } catch (e: Exception) {
+                        reply(request, if (e is IllegalArgumentException) RESULT_BAD_REQUEST else RESULT_ERROR,
+                            when (e) {
+                                is IllegalArgumentException -> "模型校验未通过"
+                                is IllegalStateException -> "请检查手机剩余空间后重试"
+                                else -> "安装失败，请重试"
+                            }, "model")
+                    } finally { request.recycle() }
+                }
+            }
 
             MSG_PUSH_BUNDLE -> {
                 val data = message.data
@@ -74,9 +104,10 @@ class UpdateTransferService : Service() {
                     return
                 }
 
+                val request = Message.obtain(message)
                 worker.execute {
                     val result = try {
-                        receiveBundle(
+                        BundleInstaller.receiveBundle(this,
                             descriptor = descriptor,
                             versionCode = versionCode,
                             versionName = versionName,
@@ -89,7 +120,7 @@ class UpdateTransferService : Service() {
                         )
                     }
 
-                    reply(message, result.code, result.detail, OP_BUNDLE)
+                    try { reply(request, result.code, result.detail, OP_BUNDLE) } finally { request.recycle() }
                 }
             }
 
@@ -116,174 +147,23 @@ class UpdateTransferService : Service() {
         }
     }
 
-    private fun receiveBundle(
-        descriptor: ParcelFileDescriptor,
-        versionCode: Long,
-        versionName: String,
-        expectedSha256: String
-    ): TransferResult {
-        if (versionCode <= 0L) {
-            descriptor.close()
-            return TransferResult(RESULT_BAD_REQUEST, "版本号必须是大于 0 的整数")
-        }
-
-        if (!expectedSha256.matches(Regex("^[0-9a-fA-F]{64}$"))) {
-            descriptor.close()
-            return TransferResult(RESULT_BAD_REQUEST, "SHA-256 格式不正确")
-        }
-
-        if (versionName.length > 80) {
-            descriptor.close()
-            return TransferResult(RESULT_BAD_REQUEST, "版本名称过长")
-        }
-
-        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
-        val currentVersion = prefs.getLong(KEY_INSTALLED_VERSION, 0L)
-        if (versionCode <= currentVersion) {
-            descriptor.close()
-            return TransferResult(
-                RESULT_OLD_VERSION,
-                "拒绝旧版本或重复版本：当前版本 $currentVersion，收到版本 $versionCode"
-            )
-        }
-
-        val updateDir = File(filesDir, UPDATE_DIRECTORY)
-        if (!updateDir.exists() && !updateDir.mkdirs()) {
-            descriptor.close()
-            return TransferResult(RESULT_ERROR, "无法创建核心 APK 私有更新目录")
-        }
-
-        val tempFile = File(updateDir, "bundle-$versionCode.tmp")
-        val finalFile = File(updateDir, "bundle-$versionCode.zip")
-        if (tempFile.exists()) tempFile.delete()
-
-        val digest = MessageDigest.getInstance("SHA-256")
-        var totalBytes = 0L
-
-        try {
-            ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                    while (true) {
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        totalBytes += count
-                        if (totalBytes > MAX_BUNDLE_BYTES) {
-                            throw IllegalArgumentException("数据包超过 ${MAX_BUNDLE_BYTES / 1024 / 1024} MB 限制")
-                        }
-                        digest.update(buffer, 0, count)
-                        output.write(buffer, 0, count)
-                    }
-                    output.fd.sync()
-                }
-            }
-
-            if (totalBytes == 0L) {
-                throw IllegalArgumentException("数据包为空")
-            }
-
-            val actualSha256 = digest.digest().joinToString("") {
-                "%02x".format(it)
-            }
-
-            if (!actualSha256.equals(expectedSha256, ignoreCase = true)) {
-                throw SecurityException("SHA-256 不匹配，数据可能损坏或被篡改")
-            }
-
-            validateZipArchive(tempFile)
-
-            // 临时文件和正式文件位于同一目录，优先使用原子改名。
-            if (finalFile.exists() && !finalFile.delete()) {
-                throw IllegalStateException("无法替换同版本目标文件")
-            }
-            if (!tempFile.renameTo(finalFile)) {
-                throw IllegalStateException("无法将已验证的数据包提交为正式文件")
-            }
-
-            val committed = prefs.edit()
-                .putLong(KEY_INSTALLED_VERSION, versionCode)
-                .putString(KEY_INSTALLED_VERSION_NAME, versionName)
-                .putString(KEY_INSTALLED_SHA256, actualSha256)
-                .putString(KEY_INSTALLED_FILE, finalFile.name)
-                .commit()
-
-            if (!committed) {
-                finalFile.delete()
-                throw IllegalStateException("版本记录写入失败，已撤销本次文件提交")
-            }
-
-            return TransferResult(
-                RESULT_OK,
-                "数据包接收并验证成功；版本 $versionCode；大小 $totalBytes 字节；SHA-256 校验通过"
-            )
-        } catch (e: Exception) {
-            tempFile.delete()
-            throw e
-        }
-    }
-
-    /**
-     * 只验证 ZIP，不解压、不执行其中内容。
-     * 同时拒绝绝对路径和包含 .. 的路径，避免后续解压时出现路径穿越。
-     */
-    private fun validateZipArchive(file: File) {
-        ZipFile(file).use { zip ->
-            val entries = zip.entries()
-            var entryCount = 0
-            var expandedBytes = 0L
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                entryCount++
-
-                if (entryCount > MAX_ZIP_ENTRIES) {
-                    throw IllegalArgumentException("ZIP 文件条目数量过多")
-                }
-
-                val name = entry.name
-                val segments = name.split("/")
-                if (
-                    name.startsWith("/") ||
-                    name.contains('\\') ||
-                    name.contains('\u0000') ||
-                    name.contains(':') ||
-                    segments.any { it == ".." || it == "." }
-                ) {
-                    throw SecurityException("ZIP 中包含不安全路径：$name")
-                }
-
-                if (!entry.isDirectory) {
-                    zip.getInputStream(entry).use { input ->
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            expandedBytes += count
-                            if (expandedBytes > MAX_EXPANDED_BYTES) {
-                                throw IllegalArgumentException("ZIP 解压后数据量超过限制")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (entryCount == 0) {
-                throw IllegalArgumentException("ZIP 文件没有任何条目")
-            }
-        }
-    }
-
     private fun reply(
         request: Message,
         resultCode: Int,
         detail: String,
-        operation: String
+        operation: String,
+        style: com.jucun.core.settings.AppSettings? = null
     ) {
         val response = Message.obtain(null, MSG_RESULT).apply {
             arg1 = resultCode
             data = Bundle().apply {
                 putString(KEY_DETAIL, detail)
                 putString(KEY_OPERATION, operation)
+                if (style != null) {
+                    putString("theme", style.theme)
+                    putString("color", style.color)
+                    putString("fontSize", style.fontSize)
+                }
             }
         }
 
@@ -300,16 +180,12 @@ class UpdateTransferService : Service() {
         key: String
     ): ParcelFileDescriptor? = bundle.getParcelable(key)
 
-    private data class TransferResult(
-        val code: Int,
-        val detail: String
-    )
-
     companion object {
         const val UPDATER_PACKAGE = "com.jucun.update"
 
         const val MSG_PING = 1
         const val MSG_PUSH_BUNDLE = 2
+        private const val MSG_MODEL = 3
         const val MSG_RESULT = 100
 
         const val RESULT_OK = 0
@@ -329,15 +205,5 @@ class UpdateTransferService : Service() {
         private const val OP_BUNDLE = "bundle"
         private const val OP_UNKNOWN = "unknown"
 
-        private const val PREFS_NAME = "jucun_update_bundle_state"
-        private const val KEY_INSTALLED_VERSION = "installed_version_code"
-        private const val KEY_INSTALLED_VERSION_NAME = "installed_version_name"
-        private const val KEY_INSTALLED_SHA256 = "installed_sha256"
-        private const val KEY_INSTALLED_FILE = "installed_file"
-
-        private const val UPDATE_DIRECTORY = "received_update_bundles"
-        private const val MAX_BUNDLE_BYTES = 100L * 1024L * 1024L
-        private const val MAX_EXPANDED_BYTES = 512L * 1024L * 1024L
-        private const val MAX_ZIP_ENTRIES = 10_000
     }
 }

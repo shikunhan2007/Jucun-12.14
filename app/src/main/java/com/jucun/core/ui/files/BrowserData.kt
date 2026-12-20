@@ -8,9 +8,20 @@ import com.jucun.core.scanner.*
 import com.jucun.core.util.Sha256Utils
 import kotlinx.coroutines.*
 import java.util.UUID
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+// Only build the category index on demand. A screen refresh or changed permissions replace the cache.
+internal class BrowserIndex(private val dao: JucunDao) {
+    private val lock=Mutex()
+    private var cached: Map<String,ScannedFile>?=null
+    suspend fun get(): Map<String,ScannedFile> = lock.withLock {
+        cached ?: dao.latestIndex().associateBy { identity(it.uri) }.also { cached=it }
+    }
+}
 
 internal suspend fun inventory(ctx: Context, dao: JucunDao, roots: List<Uri>, parent: String?,
-                               global: Boolean, report: suspend (String) -> Unit): Pair<List<FileInfo>,Int> {
+                               global: Boolean, cache: BrowserIndex? = null, report: suspend (String) -> Unit): Pair<List<FileInfo>,Int> {
     val job = currentCoroutineContext().job
     val docs = SafDocuments(ctx)
     if (!global && parent == null) return roots.mapNotNull { u ->
@@ -28,7 +39,8 @@ internal suspend fun inventory(ctx: Context, dao: JucunDao, roots: List<Uri>, pa
             val uri = it.uri.toString()
             FileInfo(uri,it.name,uri,parent,it.mime,it.size,it.modified,"未分类")
         } to 0
-    val index = dao.latestIndex().associateBy { identity(it.uri) }
+    if (list.none { !it.folder }) return list to skipped
+    val index = cache?.get() ?: dao.latestIndex().associateBy { identity(it.uri) }
     return list.map { f -> job.ensureActive(); f.withIndex(index[identity(f.uri)]) } to skipped
 }
 
@@ -75,7 +87,7 @@ internal suspend fun markedInventory(ctx: Context,dao: JucunDao,roots: List<Uri>
     }
     val rows=marked.map { it.withIndex(index[it.uri]) }.toMutableList()
     if (missing.isNotEmpty() && roots.any { it.scheme=="content" }) {
-        val fallback=inventory(ctx,dao,roots,null,true,report).first.filter { it.uri in missing }
+        val fallback=inventory(ctx,dao,roots,null,true,report=report).first.filter { it.uri in missing }
         val edit=saved.edit()
         fallback.forEach { edit.putString("parent:"+it.uri,it.parentUri) }
         edit.apply()

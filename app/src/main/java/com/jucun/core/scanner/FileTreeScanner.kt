@@ -14,7 +14,7 @@ import com.jucun.core.util.Sha256Utils
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withLock
 
-class FileTreeScanner(private val context: Context) {
+class FileTreeScanner(internal val context: Context) {
     internal suspend fun enumerate(trees: List<Uri>, report: suspend (String) -> Unit) = enumerate(trees, emptySet(), report)
 
     internal suspend fun enumerate(trees: List<Uri>, ignored: Set<String>, report: suspend (String) -> Unit): Pair<List<FileInfo>,Int> {
@@ -95,7 +95,35 @@ class FileTreeScanner(private val context: Context) {
             "请先设置有效且不重名的分类"
         }
         val job = currentCoroutineContext().job
-        val (fresh, unreadable) = enumerate(trees) { progress(-1,0,it,null) }
+        val (fresh, unreadable) = if (trees.firstOrNull()?.isGalleryItem() == true) {
+            val selected = trees.distinct()
+            val photos = selected.mapIndexedNotNull { index, uri ->
+                job.ensureActive()
+                try {
+                    require(uri.isGalleryItem())
+                    val resolver = context.contentResolver
+                    val mime = resolver.getType(uri)
+                    var name = "图库图片 ${index + 1}"
+                    var size = -1L
+                    // Photo Picker does not expose document-tree columns such as last_modified.
+                    val fields = arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE)
+                    try {
+                        resolver.query(uri, fields, null, null, null)?.use { row ->
+                            if (row.moveToFirst()) {
+                                row.getColumnIndex(fields[0]).takeIf { it >= 0 && !row.isNull(it) }?.let { name = row.getString(it) }
+                                row.getColumnIndex(fields[1]).takeIf { it >= 0 && !row.isNull(it) }?.let { size = row.getLong(it) }
+                            }
+                        }
+                    } catch (_: IllegalArgumentException) { /* Some providers only supply MIME type. */ }
+                    if (!ImageText.supports(name, mime)) return@mapIndexedNotNull null
+                    FileInfo(uri.toString(), name, uri.toString(), null, mime, size,
+                        0L, "待分析", classificationStatus = "PENDING")
+                } catch (e: CancellationException) { throw e }
+                  catch (_: Exception) { null }
+            }
+            check(photos.isNotEmpty()) { "无法读取所选图片，请从图库重新选择 JPG、PNG 等图片" }
+            photos to (selected.size - photos.size)
+        } else enumerate(trees) { progress(-1,0,it,null) }
         val entries = resumeQueue(fresh,previous)
         var skipped = unreadable
         listed(entries)
@@ -135,12 +163,12 @@ private class Pipeline(
     private val context: Context, private val rules: List<CustomRule>, private val mode: ScanMode, private val job: Job
 ) : AutoCloseable {
     private val dao = JucunDatabase.getDatabase(context).jucunDao()
-    private val version = rules.versionFor(mode)
+    private val version = (rules.versionFor(mode) + "-shared-" + QwenEngine.installed(context))
     private val byLabel = rules.associateBy { it.label }
     private val original = rules.mapNotNull(StandardRules::original)
     private val local = SmartFileClassifier(context,original)
-    private val candidatesPool = rules.filter { r -> r.parent.isNotEmpty() || r.terms.isNotBlank() || rules.none { it.parent == r.name } }
-    private val edited = candidatesPool.filter { StandardRules.original(it) == null }
+    private val documents = rules.filter { r -> r.parent.isNotEmpty() || r.terms.isNotBlank() || !r.purpose.isNullOrBlank() || !r.examples.isNullOrBlank() || rules.none { it.parent == r.name } }
+    private val documentEdits = documents.filter { StandardRules.original(it) == null || !it.examples.isNullOrBlank() }
     private val bge = lazy { BgeClassifier(context.applicationContext) }
     private val qwen = lazy { LocalQwenClassifier(QwenEngine(context.applicationContext,job)) }
     private var bgeFailed = false
@@ -154,7 +182,10 @@ private class Pipeline(
     fun knownDigest(file: FileInfo) = reusableDigest(file, cachedRows[file.uri].orEmpty())
 
     suspend fun run(f: FileInfo, stage: suspend (String) -> Unit): FileInfo {
+        val webExt = f.name.substringAfterLast('.', "").substringBefore(" (").lowercase()
+        val web = webExt in com.jucun.core.extraction.WebText.extensions
         val cached = cachedRows[f.uri]?.firstOrNull {
+            if (web && !it.userConfirmed && it.classificationReason?.startsWith("网页源码 · ") != true) return@firstOrNull false
             it.name == f.name && it.sha256 == f.sha256 && f.sha256 != null
         }
         if (cached != null && (rules.any { it.main == cached.category && it.sub == cached.subCategory } || (cached.userConfirmed && cached.category == "未分类"))) {
@@ -168,25 +199,40 @@ private class Pipeline(
             val ok = rule != null
             return f.copy(category = rule?.main ?: "未分类",subCategory = rule?.sub.orEmpty(),
                 classificationStatus = if (ok) "CLASSIFIED" else "NEEDS_REVIEW",
-                classificationReason = "$via · $reason",confidence = score,matchedKeyword = via)
+                classificationReason = (if (web) "网页源码 · " else if (ImageText.supports(f.name, f.mimeType) && via in listOf("BGE","Qwen3","正文规则")) "图片文字 · " else "") + "$via · $reason",confidence = score,matchedKeyword = via)
         }
+        val image = ImageText.supports(f.name, f.mimeType)
+        val candidatesPool = documents
+        val edited = documentEdits
         val base = f.name.substringBeforeLast('.')
         val nameScores = edited.associate { it.label to it.score(base) }
         val explicit = ScanPolicy.clear(nameScores,1f,1f)
-        val filename = local.diagnose(f.name)
-        val standard = "${filename.finalCategory}/${filename.finalSubCategory}".takeIf { it in byLabel }
+        val standard = if (image) null else local.diagnose(f.name).let {
+            "${it.finalCategory}/${it.finalSubCategory}".takeIf { category -> category in byLabel }
+        }
         val named = explicit ?: standard ?: ScanPolicy.clear(rules.associate { it.label to
             if (it.name.length >= 2 && base.contains(it.name,true)) it.name.length.toFloat() else 0f },2f,1f)
+        if (mode == ScanMode.FAST && image) return answer(null,"图片","智能扫描可识别图片文字").copy(classificationStatus = "NO_TEXT")
         if (mode == ScanMode.FAST) return answer(named,"文件名规则",if (named == null) "没有明确匹配" else "命中分类规则")
-        if (mode == ScanMode.SMART && named != null && ((nameScores[named] ?: 0f) >= 4f ||
+        if (!image && mode == ScanMode.SMART && named != null && ((nameScores[named] ?: 0f) >= 4f ||
                 original.any { item -> "${item.mainCategory}/${item.subCategory}" == named &&
                     item.positiveExamples.any { it.length >= 4 && f.name.contains(it,true) } }))
             return answer(named,"文件名规则","匹配典型文件名或自定义关键词")
 
-        stage("提取正文")
+        stage(if (image) "识别图片文字" else "提取正文")
         val uri = Uri.parse(f.uri)
         val sample = mode == ScanMode.SMART
-        val raw = when (val ext = f.name.substringAfterLast('.',"").lowercase()) {
+        val raw = if (web) {
+            com.jucun.core.extraction.WebText.read(context, uri, webExt)
+        } else if (image) {
+            val words = ImageText.read(context, uri)
+            job.ensureActive()
+            if (words == null) return answer(null,"图片读取失败","请检查图片是否能打开，或手动选择分类")
+                .copy(classificationStatus = "NO_TEXT")
+            if (words.count { it.isLetterOrDigit() } < 8)
+                return answer(null,"图片","文字太少，未自动分类").copy(classificationStatus = "NO_TEXT")
+            words
+        } else when (val ext = f.name.substringAfterLast('.',"").lowercase()) {
             "doc","docx" -> DocxTextExtractor.inspect(context,uri,legacyExtension = ext == "doc").let {
                 if (it.isPdf) PdfTextExtractor.extract(context,uri,sample) else it.text
             }
@@ -229,6 +275,7 @@ private class Pipeline(
             }
         }
         if (!QwenEngine.supported()) return answer(null,"待确认","此设备无法运行 Qwen3，请人工确认")
+        if (!QwenEngine.installed(context)) return answer(null,"待确认","请手动选择分类，或安装增强模型后重试")
         unavailable?.let { return answer(null,"待确认",it) }
         stage("Qwen3 判别")
         val prediction = try {

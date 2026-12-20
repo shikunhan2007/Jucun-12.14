@@ -22,7 +22,7 @@ internal class CategoryFolders(context: Context) {
     }.toMap()
 
     fun put(key: CategoryKey, folder: Uri?) {
-        prefs.edit().putString(JSONArray(listOf(key.first,key.second)).toString(),folder?.toString()).apply()
+        prefs.edit().putString(JSONArray(listOf(key.first,key.second)).toString(),folder?.toString()).commit()
     }
 }
 
@@ -62,7 +62,7 @@ internal fun CategoryFolderPanel(
     }
     selected?.takeIf { it in available }?.let { key ->
         Text("固定目录 · ${key.caption()}")
-        Text("选中目录就是最终位置。保存绑定后仅预览，仍需勾选和确认。",style = MaterialTheme.typography.bodySmall)
+        Text("选中目录就是最终位置。后续会自动沿用，确认后才会移动。",style = MaterialTheme.typography.bodySmall)
         val pick: (Uri) -> Unit = { preview(it,key) }
         val title = if (key in bindings) "更换目录并预览" else "绑定目录并预览"
         if (files.first().uri.startsWith("file:")) PhoneDirectoryPicker(title,enabled && phoneAccess(),pick)

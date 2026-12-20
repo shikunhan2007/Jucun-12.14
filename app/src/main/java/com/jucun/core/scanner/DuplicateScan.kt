@@ -25,3 +25,14 @@ internal suspend fun verifyCandidates(entries: List<FileInfo>, report: suspend (
     val groups = DuplicateFileDetector.findDuplicates(verified) { it }
     return DuplicateResult(groups.flatten(),entries.size,skipped,groups.size)
 }
+
+// Calculated from the same verified candidates as the selection list, without another disk pass.
+internal fun duplicateSavings(files: List<FileInfo>): Long {
+    val seen=hashSetOf<String>()
+    var bytes=0L
+    for (file in files) {
+        val hash=file.sha256
+        if (!hash.isNullOrBlank() && !seen.add(hash)) bytes+=file.size.coerceAtLeast(0)
+    }
+    return bytes
+}

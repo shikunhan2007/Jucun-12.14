@@ -10,3 +10,4 @@ add_subdirectory("${LLAMA_SOURCE}" llama EXCLUDE_FROM_ALL)
 add_library(jucun_qwen SHARED bridge.cpp)
 target_link_libraries(jucun_qwen PRIVATE llama android log)
 target_link_options(jucun_qwen PRIVATE "-Wl,-z,max-page-size=16384" "-Wl,--exclude-libs,ALL" "-s")
+

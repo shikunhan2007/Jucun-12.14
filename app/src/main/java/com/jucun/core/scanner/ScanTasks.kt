@@ -41,7 +41,7 @@ internal suspend fun FileTreeScanner.runTask(
     listed: suspend (List<FileInfo>) -> Unit,
     progress: suspend (Int,Int,String,FileInfo?) -> Unit
 ): List<FileInfo> = withContext(Dispatchers.IO) {
-    val version = rules.versionFor(mode)
+    val version = (rules.versionFor(mode) + "-shared-" + QwenEngine.installed(context))
     val task = ScanSession(prior?.scanId ?: UUID.randomUUID().toString(),trees.first().toString(),
         prior?.startedAt ?: System.currentTimeMillis(),null,"RUNNING",
         JSONArray(trees.map { it.toString() }).toString(),mode.name,version)

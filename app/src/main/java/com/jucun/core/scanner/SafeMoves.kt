@@ -136,6 +136,16 @@ internal class SafeMoves(private val folder: File, private val docs: Documents,
         return done
     }
 
+    fun shiftFolder(map:(String)->String) {
+        for(t in tickets()) {
+            val updated=t.mapLocations(map)
+            if(updated!=t) {
+                check(t.synced && !t.restoring && !t.purging)
+                save(updated)
+            }
+        }
+    }
+
     fun current(t: Ticket) = readTicket(path(t))
 
     fun finish(t: Ticket) {

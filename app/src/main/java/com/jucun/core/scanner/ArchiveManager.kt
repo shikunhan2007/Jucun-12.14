@@ -25,7 +25,8 @@ data class ArchivePreviewItem(
     val targetCategory: String,
     val originalParentUri: String?,
     val targetParentUri: String?,
-    val needsMove: Boolean
+    val needsMove: Boolean,
+    val folders: List<String> = listOf(targetCategory)
 )
 
 class ArchiveManager(private val categories: List<String>) {
@@ -57,7 +58,7 @@ class ArchiveManager(private val categories: List<String>) {
     // 创建已选分类的文件夹
     // 注意：只有用户确认执行整理时才允许调用
     fun createCategoryFolders(
-        root: DocumentFile
+        root: DocumentFile, created: (DocumentFile)->Unit = {}
     ): Map<String, DocumentFile> {
 
         require(root.isDirectory) {
@@ -77,7 +78,10 @@ class ArchiveManager(private val categories: List<String>) {
 
             } else if (existingFolder == null) {
 
-                root.createDirectory(category)
+                root.createDirectory(category)?.also { made ->
+                    check(made.name==category && made.isDirectory) { "系统创建的文件夹名称不匹配" }
+                    created(made)
+                }
                     ?: throw IllegalStateException(
                         "无法创建分类文件夹：$category"
                     )

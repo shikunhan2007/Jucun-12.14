@@ -70,33 +70,28 @@ internal fun Capacity(open: ()->Unit) {
 
 @Composable
 internal fun OrganizeHub(go: (String)->Unit) {
-    @Composable fun Tile(icon: ImageVector,title: String,route: String,modifier: Modifier) {
-                Card(onClick={ go(route) },modifier=modifier,shape=MaterialTheme.shapes.large,colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)) {
-                    Row(Modifier.padding(horizontal=12.dp,vertical=18.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        AccentIcon(icon,when(route) {
-                            "duplicates" -> Accent.Violet
-                            "large" -> Accent.Gold
-                            "classify" -> Accent.Blue
-                            else -> Accent.Mint
-                        },36.dp)
-                        Text(title,style=MaterialTheme.typography.titleMedium)
-                    }
-                }
+    val c=MaterialTheme.colorScheme
+    val t=MaterialTheme.typography
+    @Composable fun Task(icon: ImageVector,accent: Accent,title: String,description: String,route: String) {
+        Surface(onClick={go(route)},shape=MaterialTheme.shapes.large,color=c.surface) {
+            Row(Modifier.fillMaxWidth().padding(16.dp),verticalAlignment=Alignment.CenterVertically) {
+                BlockTitle(icon,accent,title,description,Modifier.weight(1f))
+                Icon(Icons.Rounded.ChevronRight,null,tint=c.onSurfaceVariant)
             }
-    LazyColumn(contentPadding=PaddingValues(18.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        item { Text("智能整理",style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.Bold) }
+        }
+    }
+    LazyColumn(contentPadding=PaddingValues(16.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
+        item {
+            Text("空间清理",style=t.headlineMedium,fontWeight=FontWeight.Bold)
+            Text("找出占空间的文件，勾选后再移入回收站。",style=t.bodyMedium,color=c.onSurfaceVariant)
+        }
         item { Capacity { go("space") } }
-        item { Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Tile(Icons.Rounded.ContentCopy,"重复文件","duplicates",Modifier.weight(1f))
-            Tile(Icons.Rounded.Folder,"大文件","large",Modifier.weight(1f))
-        } }
-        item { Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Tile(Icons.Rounded.AutoAwesome,"智能分类","classify",Modifier.weight(1f))
-            Tile(Icons.Rounded.RestoreFromTrash,"回收站","bin",Modifier.weight(1f))
-        } }
-        item { Text("记录与权限",style=MaterialTheme.typography.titleMedium,fontWeight=FontWeight.SemiBold) }
-        item { ActionRow(Icons.Rounded.History,"整理历史","按批次撤销、查看失败与继续处理") { go("orders") } }
-        item { ActionRow(Icons.Rounded.FolderOpen,"目录权限","管理扫描和整理可访问的目录") { go("grants") } }
+        item { Text("释放空间",style=t.titleMedium,fontWeight=FontWeight.Bold) }
+        item { Task(Icons.Rounded.ContentCopy,Accent.Violet,"查找重复文件","检查全机或指定文件夹，计算可清理的副本大小","duplicates") }
+        item { Task(Icons.Rounded.Folder,Accent.Gold,"筛选大文件","按大小查看文件，选出不再需要的内容","large") }
+        item { Text("恢复与记录",style=t.titleMedium,fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=6.dp)) }
+        item { Task(Icons.Rounded.RestoreFromTrash,Accent.Mint,"回收站","恢复误删文件，或确认后彻底清空","bin") }
+        item { Task(Icons.Rounded.History,Accent.Sky,"清理记录","查看移入回收站和恢复的记录","logs") }
     }
 }
 
@@ -123,8 +118,6 @@ internal fun SpaceScreen(startLarge: Boolean,locate: (String)->Unit,go: (String)
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var confirm by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf("") }
-    var duplicate by remember { mutableStateOf("") }
-    var checking by remember { mutableStateOf<Job?>(null) }
     val list = rememberLazyListState()
     LaunchedEffect(phone,refresh) {
         loading = true
@@ -136,7 +129,6 @@ internal fun SpaceScreen(startLarge: Boolean,locate: (String)->Unit,go: (String)
         all = emptyList()
         selected = emptySet()
         status = "正在统计可访问文件…"
-        duplicate = ""
         try {
             val pair = withContext(Dispatchers.IO) {
                 val roots = if (phone) volumes(ctx).map { Uri.fromFile(it) } else libraryRoots(ctx)
@@ -164,18 +156,16 @@ internal fun SpaceScreen(startLarge: Boolean,locate: (String)->Unit,go: (String)
     val chosen = remember(selected,rows) { if(selected.isEmpty()) emptyList() else rows.filter { it.uri in selected } }
     BackHandler(enabled=busy) { stop = true }
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
-        Row(verticalAlignment=Alignment.CenterVertically) {
-            TextButton(onClick=back,enabled=!busy) { Text("返回") }
-            Text(if (large) "大文件管理" else "存储分析",Modifier.weight(1f),style=MaterialTheme.typography.titleLarge)
-            TextButton(enabled=!busy && !loading && checking == null,onClick={ refresh++ }) { Text("刷新") }
+        SectionHeader(if(large) "大文件管理" else "存储分析",back,!busy) {
+            IconButton(enabled=!busy && !loading,onClick={refresh++}) { Icon(Icons.Rounded.Refresh,"刷新") }
         }
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
             listOf("空间分布","大文件").forEachIndexed { i,title ->
                 SegmentedButton(selected=large == (i==1),onClick={ large=i==1; selected=emptySet(); scope.launch { list.scrollToItem(0) } },
-                    shape=SegmentedButtonDefaults.itemShape(i,2),enabled=!busy && checking==null) { Text(title) }
+                    shape=SegmentedButtonDefaults.itemShape(i,2),enabled=!busy) { Text(title) }
             }
         }
-        if (loading || busy || checking != null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (loading || busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (status.isNotBlank()) Text(status,Modifier.padding(vertical=8.dp),maxLines=3)
         if (result.isNotBlank()) Text(result,Modifier.heightIn(max=95.dp).verticalScroll(rememberScrollState()),style=MaterialTheme.typography.bodySmall)
         if (busy) { OutlinedButton(onClick={ stop=true }) { Text(if (stop) "完成当前文件后停止" else "安全停止") } }
@@ -200,7 +190,7 @@ internal fun SpaceScreen(startLarge: Boolean,locate: (String)->Unit,go: (String)
             }
             if (missing>0) item { Text("有 $missing 项不可读或大小未知，统计可能不完整。") }
             if (large) {
-                if (rows.isEmpty() && !loading && status.isBlank()) item { Text("当前范围没有达到阈值的文件") }
+                if (rows.isEmpty() && !loading && status.isBlank()) item { BlockTitle(Icons.Rounded.TaskAlt,Accent.Mint,"没有达到阈值的文件","可调整上方大小范围。",Modifier.padding(16.dp)) }
                 items(rows,key={it.uri}) { f ->
                     Card(Modifier.fillMaxWidth(),colors=CardDefaults.cardColors(containerColor=MaterialTheme.colorScheme.surface)) {
                         Row(Modifier.padding(10.dp)) {
@@ -230,24 +220,6 @@ internal fun SpaceScreen(startLarge: Boolean,locate: (String)->Unit,go: (String)
                 }
                 item {
                     ActionRow(Icons.Rounded.RestoreFromTrash,"回收站 · "+bytes(ctx,trash),"按已有记录估算，清空前仍占用空间") { go("bin") }
-                    if (checking != null) TextButton(onClick={ checking?.cancel() }) { Text("取消重复空间核验") }
-                    else TextButton(enabled=!loading && all.isNotEmpty(),onClick={
-                        checking=scope.launch {
-                            try {
-                                val check = withContext(Dispatchers.IO) {
-                                    val job=currentCoroutineContext().job
-                                    verifyCandidates(all,{ stage -> withContext(Dispatchers.Main) { duplicate=stage } }) {
-                                        Sha256Utils.calculateSha256(ctx,Uri.parse(it.uri)) { job.ensureActive() }
-                                    }
-                                }
-                                val excess=check.files.groupBy { it.sha256 }.values.sumOf { g -> g.drop(1).sumOf { it.size.coerceAtLeast(0) } }
-                                duplicate="保留每组一份后，副本约占 ${bytes(ctx,excess)}，已包含在文件总量中。跳过 ${check.skipped} 项。"
-                            } catch (_: CancellationException) { duplicate="已取消" }
-                            catch (e: Exception) { duplicate=friendly(e) }
-                            finally { checking=null }
-                        }
-                    }) { Text("核验重复文件占用") }
-                    if (duplicate.isNotEmpty()) Text(duplicate)
                 }
                 items(groups) { (key,n) ->
                     Column(Modifier.fillMaxWidth().clickable(enabled=dimension=="目录" && key.isNotEmpty()) { locate(key) }.padding(vertical=6.dp)) {

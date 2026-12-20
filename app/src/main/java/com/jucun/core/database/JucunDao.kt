@@ -15,6 +15,14 @@ interface JucunDao {
         COALESCE(SUM(CASE WHEN f.classificationStatus != 'PENDING' THEN 1 ELSE 0 END),0) AS processed,
         COALESCE(SUM(CASE WHEN f.classificationStatus = 'CLASSIFIED' THEN 1 ELSE 0 END),0) AS classified
         FROM scan_session s LEFT JOIN scanned_file f ON s.scanId=f.scanId AND f.uri NOT LIKE 'bin:%'
+        WHERE s.scanId = (SELECT scanId FROM scan_session ORDER BY startedAt DESC LIMIT 1)
+        GROUP BY s.scanId""")
+    suspend fun latestSummary(): ScanSummary?
+
+    @Query("""SELECT s.*, COUNT(f.uri) AS total,
+        COALESCE(SUM(CASE WHEN f.classificationStatus != 'PENDING' THEN 1 ELSE 0 END),0) AS processed,
+        COALESCE(SUM(CASE WHEN f.classificationStatus = 'CLASSIFIED' THEN 1 ELSE 0 END),0) AS classified
+        FROM scan_session s LEFT JOIN scanned_file f ON s.scanId=f.scanId AND f.uri NOT LIKE 'bin:%'
         GROUP BY s.scanId ORDER BY s.startedAt DESC""")
     suspend fun history(): List<ScanSummary>
 
@@ -161,6 +169,14 @@ interface JucunDao {
         newUri: String,
         newParentUri: String?
     )
+
+    // URI prefixes are encoded. Use exact component boundaries, never SQL LIKE wildcards.
+    @Query("""UPDATE OR REPLACE scanned_file
+        SET uri=:newPrefix || substr(uri,length(:oldPrefix)+1),
+            parentUri=CASE WHEN parentUri=:oldDir OR substr(parentUri,1,length(:oldDir)+1)=:oldDir || '/'
+                THEN :newDir || substr(parentUri,length(:oldDir)+1) ELSE parentUri END
+        WHERE substr(uri,1,length(:oldPrefix)+1)=:oldPrefix || '/' """)
+    suspend fun shiftFolder(oldPrefix:String,newPrefix:String,oldDir:String,newDir:String)
 
     @Query("DELETE FROM scanned_file WHERE uri = :uri")
     suspend fun forgetLocation(uri: String)

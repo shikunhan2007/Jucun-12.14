@@ -19,3 +19,11 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# Native entry points and running() callback used via JNI.
+-keep class com.jucun.core.classification.QwenEngine { *; }
+-keep class ai.onnxruntime.** { *; }
+-keep class com.tom_roush.pdfbox.filter.** { *; }
+-keep class com.tom_roush.pdfbox.pdmodel.encryption.** { *; }
+# Optional JPEG 2000 codec is not supplied by pdfbox-android.
+-dontwarn com.gemalto.jp2.JP2Decoder
+-dontwarn com.gemalto.jp2.JP2Encoder

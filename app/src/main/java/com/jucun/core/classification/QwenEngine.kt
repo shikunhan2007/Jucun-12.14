@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import java.io.File
-import java.security.MessageDigest
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 
@@ -19,6 +18,7 @@ internal class QwenEngine(context: Context, private val job: Job) : AutoCloseabl
     private var handle = 0L
 
     init {
+        if (!installed(context)) throw LocalClassificationException("请先安装增强模型")
         if (!supported()) throw LocalClassificationException("端侧模型需要 ARM64 手机，请使用快速规则")
         val info = ActivityManager.MemoryInfo()
         context.getSystemService(ActivityManager::class.java).getMemoryInfo(info)
@@ -34,7 +34,7 @@ internal class QwenEngine(context: Context, private val job: Job) : AutoCloseabl
             throw LocalClassificationException("可用内存不足，请关闭其他应用或选择快速规则")
         if (handle == 0L) try {
             System.loadLibrary("jucun_qwen")
-            val file = install(context)
+            val file = model(context)
             job.ensureActive()
             handle = openModel(file.absolutePath.toByteArray())
         } catch (_: LinkageError) {
@@ -43,41 +43,10 @@ internal class QwenEngine(context: Context, private val job: Job) : AutoCloseabl
         if (handle == 0L) throw LocalClassificationException("Qwen3 加载失败，请释放内存或切换快速规则")
     }
 
-    private fun install(context: Context): File = synchronized(lock) {
-        val dir = context.noBackupFilesDir
-        val target = File(dir, "qwen3-1.7b-3d0b7905.gguf")
-        if (target.length() == size) return@synchronized target
-        val tmp = File(dir, "qwen3-1.7b.tmp")
-        tmp.delete()
-        if (dir.usableSpace < size + 64_000_000L) throw LocalClassificationException("请至少留出 1.5 GB 空间，用于首次安装模型")
-        try {
-            val digest = MessageDigest.getInstance("SHA-256")
-            context.assets.open("qwen3-1.7b.gguf").use { input ->
-                tmp.outputStream().use { out ->
-                    val buf = ByteArray(1024 * 1024)
-                    while (true) {
-                        job.ensureActive()
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        digest.update(buf, 0, n)
-                        out.write(buf, 0, n)
-                    }
-                    out.fd.sync()
-                }
-            }
-            val hash = digest.digest().joinToString("") { "%02x".format(it) }
-            if (hash != sha || tmp.length() != size || !tmp.renameTo(target))
-                throw LocalClassificationException("模型安装或校验失败，请检查存储空间与安装包")
-            target
-        } finally {
-            tmp.delete()
-        }
-    }
-
     fun infer(prompt: String, grammar: String): String? {
         job.ensureActive()
         val bytes = try {
-            generate(handle, prompt.toByteArray(), grammar.toByteArray())
+            generate(handle, prompt.toByteArray(), grammar.toByteArray() )
         } catch (_: IllegalStateException) {
             throw LocalClassificationException("Qwen3 推理失败，请释放内存后重试或选择快速规则")
         }
@@ -111,8 +80,32 @@ internal class QwenEngine(context: Context, private val job: Job) : AutoCloseabl
         private val timer = java.util.Timer("QwenIdle",true)
         private var generation = 0L
         private var idle = 0L
-        private const val size = 1359279776L
-        private const val sha = "3d0b790534fe4b79525fc3692950408dca41171676ed7e21db57af5c65ef6ab6"
+        internal const val size = com.jucun.protocol.ModelSpec.SIZE
+        internal const val sha = com.jucun.protocol.ModelSpec.SHA
+        private fun model(c: Context) = File(c.noBackupFilesDir,"qwen3-1.7b-3d0b7905.gguf")
+        fun installed(c: Context) = model(c).length() == size
+        private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+        val revision: kotlinx.coroutines.flow.StateFlow<Long> get() = changes
+        @Synchronized fun remove(c: Context) = synchronized(lock) {
+            model(c).delete().also { if (it) changes.value++ }
+        }
+
+        @Synchronized
+        fun receive(context: Context, input: java.io.InputStream, progress: (Long)->Unit = {}) {
+            val target = model(context)
+            // A killed process may have left a partial model; only reclaim our private scratch file.
+            File(context.noBackupFilesDir,"model.tmp").delete()
+            check(context.noBackupFilesDir.usableSpace >= size + 64_000_000L) { "手机空间不足" }
+            VerifiedCopy.install(target, input, size, sha, progress) { tmp, dest ->
+                try {
+                    android.system.Os.rename(tmp.absolutePath, dest.absolutePath)
+                } catch (error: android.system.ErrnoException) {
+                    throw IllegalStateException("无法替换模型，请检查存储空间",error)
+                }
+            }
+            changes.value++
+        }
+
         fun supported() = Process.is64Bit() && "arm64-v8a" in Build.SUPPORTED_ABIS
     }
 }

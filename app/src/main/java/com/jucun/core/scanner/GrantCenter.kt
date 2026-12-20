@@ -2,6 +2,15 @@ package com.jucun.core.scanner
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.font.FontWeight
+import com.jucun.core.ui.theme.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.*
@@ -28,53 +37,93 @@ internal fun GrantCenter(back: ()->Unit) {
         message = if (FolderPicker(ctx).handleResult(uri,write) != null) "已保存目录权限" else "授权未成功，请检查系统限制"
         version++
     }
-    LazyColumn(Modifier.fillMaxSize(),contentPadding = PaddingValues(18.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item {
-            TextButton(onClick = back) { Text("返回") }
-            Text("目录权限",style = MaterialTheme.typography.headlineMedium)
-        }
-        item {
-            Card(Modifier.fillMaxWidth(),colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
-                Column(Modifier.padding(18.dp)) {
-                    Text(if (phone) "全机访问已开启" else "指定目录模式",style = MaterialTheme.typography.titleMedium)
+    val readPicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { u -> add(u,false) } }
+    val writePicker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let { u -> add(u,true) } }
+    val c=MaterialTheme.colorScheme
+    val t=MaterialTheme.typography
+    Column(Modifier.fillMaxSize()) {
+        SectionHeader("目录权限",back)
+        LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp,6.dp,16.dp,24.dp),
+            verticalArrangement=Arrangement.spacedBy(12.dp)) {
+            item {
+                Column(Modifier.fillMaxWidth().background(heroBrush(),MaterialTheme.shapes.large).padding(18.dp),
+                    verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        AccentIcon(Icons.Rounded.Shield,Accent.Blue,42.dp,true)
+                        Column {
+                            Text("当前访问范围",style=t.labelMedium,color=c.onSurfaceVariant)
+                            Text(if(phone) "全部可访问文件" else "仅指定文件夹",style=t.titleMedium,fontWeight=FontWeight.Bold)
+                        }
+                    }
                     AccessSettings(phone)
-                    if (phone) Text("撤销单个目录的授权不会关闭系统全机访问。如需限制范围，请先关闭全机访问。",style = MaterialTheme.typography.bodySmall)
+                    if(phone) Text("单独撤销下方权限后，全机访问仍然有效。",style=t.bodySmall,color=c.onSurfaceVariant)
                 }
             }
-        }
-        item {
-            Text("系统文件选择器",style = MaterialTheme.typography.titleMedium)
-            Text("源目录可先只读。移动时源和目标都需要读写权限。已授权目录可在文件页浏览。",style = MaterialTheme.typography.bodySmall)
-            FolderPickerButton("添加源目录 · 读取") { add(it,false) }
-            FolderPickerButton("授权源目录或目标目录 · 读写") { add(it,true) }
-            if (message.isNotBlank()) Text(message,color = MaterialTheme.colorScheme.primary)
-        }
-        item { Text("已授权目录 · ${grants.size}",style = MaterialTheme.typography.titleMedium) }
-        items(grants,key = { it.uri.toString() }) { g ->
-            Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(14.dp)) {
-                    val available by produceState<Boolean?>(null,g.uri,version) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { docRoot(ctx,g.uri)?.canRead() == true }.getOrDefault(false)
+            item {
+                Surface(shape=MaterialTheme.shapes.large,color=c.surface) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                        Text("添加文件夹",style=t.titleMedium,fontWeight=FontWeight.Bold)
+                        Text("浏览和分类只需读取。要移动文件，原文件夹和目标文件夹都需允许读写。",style=t.bodySmall,color=c.onSurfaceVariant)
+                        Row(horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(modifier=Modifier.weight(1f),onClick={readPicker.launch(null)}) {
+                                Icon(Icons.Rounded.Visibility,null,Modifier.size(18.dp)); Text(" 只读")
+                            }
+                            Button(modifier=Modifier.weight(1f),onClick={writePicker.launch(null)}) {
+                                Icon(Icons.AutoMirrored.Rounded.DriveFileMove,null,Modifier.size(18.dp)); Text(" 读写")
+                            }
                         }
-                    }
-                    Text(displayPath(g.uri))
-                    if (available == false) Text("目录已失效或设备离线",color = MaterialTheme.colorScheme.error)
-                    Text(if (g.isWritePermission && g.isReadPermission) "读写" else if (g.isReadPermission) "只读" else "仅写入",
-                        color = MaterialTheme.colorScheme.primary)
-                    Row {
-                        FolderPickerAction("重新授权",true,true) {
-                            if (it == g.uri) add(it,true) else message = "请选回原目录"
-                        }
-                        TextButton(onClick = { revoke = g.uri }) { Text("撤销权限") }
+                        if(message.isNotBlank()) Text(message,style=t.bodyMedium,color=c.primary)
                     }
                 }
             }
-        }
-        if (fixed.isNotEmpty()) item { Text("分类固定目录",style = MaterialTheme.typography.titleMedium) }
-        items(fixed.entries.toList()) { (label,uri) ->
-            Text(label.caption()+" · "+displayPath(uri))
-            if (!writable(ctx,uri)) Text("需要重新授权",color = MaterialTheme.colorScheme.error)
+            item { Text("已授权目录  ${grants.size}",style=t.titleMedium,fontWeight=FontWeight.Bold) }
+            if(grants.isEmpty()) item {
+                Text("还没有单独授权的文件夹",style=t.bodyMedium,color=c.onSurfaceVariant)
+            }
+            items(grants,key={ it.uri.toString() }) { g ->
+                val available by produceState<Boolean?>(null,g.uri,version) {
+                    value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { docRoot(ctx,g.uri)?.canRead()==true }.getOrDefault(false)
+                    }
+                }
+                val path=displayPath(g.uri)
+                val access=if(g.isWritePermission && g.isReadPermission) "读写" else if(g.isReadPermission) "只读" else "仅写入"
+                Surface(shape=MaterialTheme.shapes.large,color=c.surface) {
+                    Column(Modifier.fillMaxWidth().padding(start=16.dp,end=14.dp,top=16.dp,bottom=4.dp)) {
+                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                            AccentIcon(Icons.Rounded.Folder,Accent.Gold)
+                            Column(Modifier.weight(1f)) {
+                                Text(path.trimEnd('/').substringAfterLast('/').substringAfterLast(':').ifBlank { "存储根目录" },
+                                    style=t.titleSmall,fontWeight=FontWeight.Bold)
+                                Text(path,style=t.bodySmall,color=c.onSurfaceVariant)
+                            }
+                            Surface(shape=MaterialTheme.shapes.small,color=c.primary.copy(.09f)) {
+                                Text(access,Modifier.padding(9.dp,4.dp),color=c.primary,style=t.labelMedium)
+                            }
+                        }
+                        if(available==false) Text("目录已失效或设备离线",color=c.error,style=t.bodySmall)
+                        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.End) {
+                            FolderPickerAction("重新授权",true,true) {
+                                if(it==g.uri) add(it,true) else message="请选回原目录"
+                            }
+                            TextButton(onClick={ revoke=g.uri }) { Text("撤销权限",color=c.error) }
+                        }
+                    }
+                }
+            }
+            if(fixed.isNotEmpty()) item { Text("分类固定目录",style=t.titleMedium,fontWeight=FontWeight.Bold) }
+            items(fixed.entries.toList()) { (label,uri) ->
+                val active by produceState<Boolean?>(null,uri,version) {
+                    value=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { writable(ctx,uri) }.getOrDefault(false) }
+                }
+                Surface(shape=MaterialTheme.shapes.large,color=c.surface) {
+                    Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                        Text(label.caption(),style=t.titleSmall)
+                        Text(displayPath(uri),style=t.bodySmall,color=c.onSurfaceVariant)
+                        if(active==false) Text("需要重新授权",color=c.error,style=t.bodySmall)
+                    }
+                }
+            }
         }
     }
     revoke?.let { uri ->

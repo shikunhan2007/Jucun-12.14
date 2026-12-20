@@ -43,7 +43,7 @@ private fun location(value: String) = displayPath(Uri.parse(value))
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initialTab: String="目录",returnAtRoot: Boolean=false, dao: JucunDao,openResult: (String) -> Unit,directoryStack: SnapshotStateList<String>,
-                classify: (Uri?) -> Unit,duplicates: (Uri?) -> Unit,onBack: () -> Unit) {
+                classify: (Uri?) -> Unit,onBack: () -> Unit) {
     val ctx = LocalContext.current
     val phone = rememberPhoneAccess()
     val scope = rememberCoroutineScope()
@@ -55,7 +55,14 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
     }.getOrDefault(emptyList())) }
     var version by remember { mutableIntStateOf(0) }
     val roots = remember(version,phone) { if (phone) volumes(ctx).map { Uri.fromFile(it) } else libraryRoots(ctx) }
+    val indexCache=remember(dao,phone,version) { BrowserIndex(dao) }
     val parent = directoryStack.lastOrNull()
+    val catalog=remember { FolderCatalog(ctx) }
+    var showFolders by remember { mutableStateOf(false) }
+    var manageFolder by remember { mutableStateOf<CatalogFolder?>(null) }
+    var folderNotice by remember { mutableStateOf("") }
+    val folders=remember(phone,version) { catalog.list() }
+    val owned=remember(folders) { folders.filter { it.created && it.original==null }.associateBy { it.uri } }
     var query by rememberSaveable { mutableStateOf("") }
     var smart by rememberSaveable { mutableStateOf(false) }
     var tab by rememberSaveable { mutableStateOf(initialTab) }
@@ -73,7 +80,9 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
     var source by remember { mutableStateOf(emptyList<FileInfo>()) }
     var rows by remember { mutableStateOf(emptyList<FileInfo>()) }
     val global = tab != "目录" || query.isNotBlank() || type.isNotEmpty() || category.isNotEmpty() || (parent == null && localSort)
+    val landing = parent==null && !global
     val rules = remember { readRules(ctx) }
+
     val labels = remember(rules) { rules.filter { it.parent.isEmpty() }.flatMap { root ->
         listOf(root.name) + rules.filter { it.parent == root.name }.map { it.label }
     } + "未分类" }
@@ -133,7 +142,7 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
             val (all,skipped) = withContext(Dispatchers.IO) {
                 val progress: suspend (String)->Unit = { text -> withContext(Dispatchers.Main) { message=text } }
                 if (bookmarks!=null) markedInventory(ctx,dao,roots,bookmarks,progress)
-                else inventory(ctx,dao,roots,parent,global,progress)
+                else inventory(ctx,dao,roots,parent,global,indexCache,progress)
             }
             source = all
             message = if (skipped > 0) "跳过 $skipped 项不可访问内容" else ""
@@ -206,11 +215,17 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
     DisposableEffect(search) { onDispose { search?.job?.cancel() } }
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回") }
-            Text(if (tab!="目录") tab else if (global) "全部可访问文件" else parent?.let(::location)?.substringAfterLast('/') ?: "我的文件",
+            if (!landing || returnAtRoot) IconButton(onClick = ::back) { Icon(Icons.AutoMirrored.Filled.ArrowBack,"返回") }
+            Text(if (tab!="目录") tab else if (global) type.ifBlank { "全部可访问文件" } else parent?.let(::location)?.substringAfterLast('/') ?: "我的文件",
                 Modifier.weight(1f),maxLines = 2,overflow = TextOverflow.Ellipsis,style = MaterialTheme.typography.titleLarge,fontWeight=FontWeight.Bold)
             IconButton(enabled = active,onClick = { version++ }) { Icon(Icons.Rounded.Refresh,"刷新") }
             IconButton(enabled = active,onClick = { dialog = "设置" }) { Icon(Icons.Rounded.Settings,"访问设置") }
+        }
+        if(folderNotice.isNotEmpty()) Surface(onClick={folderNotice=""},shape=MaterialTheme.shapes.medium,color=MaterialTheme.colorScheme.primaryContainer) {
+            Row(Modifier.fillMaxWidth().padding(12.dp),verticalAlignment=Alignment.CenterVertically) {
+                Text(folderNotice,Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                Icon(Icons.Rounded.Close,"关闭提示")
+            }
         }
         if (chosen.isEmpty() && work==null) OutlinedTextField(
             value = query, onValueChange = { query = it; chosen = emptySet() },
@@ -223,7 +238,7 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                 unfocusedLeadingIconColor=MaterialTheme.colorScheme.onSurfaceVariant
             ),
             placeholder = {
-                Text(if (smart) "例如：上个月的高数 PDF" else "输入文件名",
+                Text(if (smart) "例如：上个月的高数 PDF" else "搜索手机文件",
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
             },
             leadingIcon = { Icon(Icons.Rounded.Search, null) },
@@ -252,10 +267,23 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
         }
         if (busy || filtering || !active) LinearProgressIndicator(Modifier.fillMaxWidth())
         LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(vertical = 8.dp)) {
+            if (landing) {
+                item {
+                    if(smart) Text("试试输入“上个月下载的 PDF”。",style=MaterialTheme.typography.bodySmall)
+                    StorageStart(if(ready) rows else emptyList(),phone,ready,message,filters={dialog="筛选与排序"},open=::enter,details={detail=it},
+                        access={dialog="设置"},typeFilter={type=it},switchTab={tab=it},folders=folders,manage={showFolders=true})
+                }
+            } else {
             item {
                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if(parent!=null && !global && chosen.isEmpty()) Text(location(parent),style=MaterialTheme.typography.bodySmall,
-                        color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
+                    if(parent!=null && !global && chosen.isEmpty()) {
+                        Text(location(parent),style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                        owned[parent]?.let { current ->
+                            FilledTonalButton(onClick={manageFolder=current},enabled=ready,modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
+                                Icon(Icons.Rounded.FolderSpecial,null);Text(" 管理文件夹")
+                            }
+                        }
+                    }
                     if (smart && query.isBlank()) Text(
                         "时间按修改日期算。“下载”只查下载文件夹。",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -264,7 +292,7 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                     if(chosen.isEmpty()) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(6.dp)) {
                             listOf("目录","最近","收藏").forEach { name ->
-                                FilterChip(tab==name,{
+                                FilterChip(tab==name && !(name=="目录" && global),{
                                     focus.clearFocus()
                                     if(name=="目录") reset() else tab=name
                                 },{ Text(name) },enabled=active,shape=MaterialTheme.shapes.small,
@@ -283,10 +311,11 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                     if(type.isNotEmpty() || category.isNotEmpty()) Text(
                         listOf(type,category).filter { it.isNotEmpty() }.joinToString(" · "),
                         style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.primary)
-                    if (work == null && chosen.isEmpty() && !global && roots.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            FilledTonalButton({ classify(parent?.let(Uri::parse)) },Modifier.weight(1f)) { Text(if (parent == null) "全部分类" else "分类此目录") }
-                            OutlinedButton({ duplicates(parent?.let(Uri::parse)) },Modifier.weight(1f)) { Text(if (parent == null) "全部查重" else "查重此目录") }
+                    if (work==null && chosen.isEmpty() && parent!=null && !global) {
+                        FilledTonalButton(onClick={classify(Uri.parse(parent))},enabled=ready,modifier=Modifier.fillMaxWidth()) {
+                            Icon(Icons.Rounded.AutoAwesome,null,Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("扫描并整理此文件夹")
                         }
                     }
                     if (roots.isEmpty()) TextButton(onClick = { dialog = "设置" }) { Text("开启文件访问或添加目录") }
@@ -313,7 +342,13 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                 fun toggle() { if (!f.folder) chosen = if (checked) chosen - f.uri else chosen + f.uri }
                 Row(Modifier.fillMaxWidth().padding(vertical=3.dp).clip(MaterialTheme.shapes.medium)
                     .background(if(checked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface)
-                    .combinedClickable(enabled = ready,onLongClick = { focus.clearFocus(); toggle() },
+                    .combinedClickable(enabled = ready,onLongClick = {
+                        focus.clearFocus()
+                        if(f.folder && chosen.isEmpty()) {
+                            val entry=owned[f.uri]
+                            if(entry!=null) manageFolder=entry else detail=f
+                        } else toggle()
+                    },
                     onClick = { when {
                         chosen.isNotEmpty() -> toggle()
                         f.folder -> enter(f.uri)
@@ -323,9 +358,31 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                     else FileBadge(f)
                     FileDescription(f,global,reasons[f.uri]?.why,Modifier.weight(1f))
                     if (!f.folder && f.uri in stars) Icon(Icons.Rounded.Star,"已收藏",Modifier.size(19.dp),tint=Accent.Gold.ink)
+                    if(f.folder && f.uri in owned && chosen.isEmpty())
+                        TextButton(onClick={manageFolder=owned[f.uri]},enabled=ready) { Text("管理") }
                     IconButton(onClick = { detail = f },enabled = ready) { Icon(Icons.Rounded.MoreVert,"更多操作",tint=MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
+            }
+        }
+    }
+    if(showFolders) CatalogList(folders,{showFolders=false},{showFolders=false;enter(it)},{manageFolder=it})
+    manageFolder?.let { entry ->
+        FolderManager(entry,close={manageFolder=null}) { change ->
+            manageFolder=null
+            showFolders=false
+            val old=Uri.fromFile(change.from).toString()
+            val new=Uri.fromFile(change.to).toString()
+            if(directoryStack.any { it==old || it.startsWith("$old/") }) {
+                directoryStack.clear()
+                if(change.action!=FolderAction.TRASH) directoryStack.add(new)
+            }
+            folderNotice=when(change.action) {
+                FolderAction.TRASH -> "已移入回收站，可在「空间清理」恢复"
+                FolderAction.RESTORE -> "文件夹已恢复到 "+folderTitle(new)
+                else -> "新位置 · "+folderTitle(new)
+            }
+            version++
         }
     }
     detail?.let { f ->
@@ -340,8 +397,10 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                     Text(if (f.uri in stars) "取消收藏" else "收藏文件")
                 }
                 if (f.folder) {
+                    owned[f.uri]?.let { entry ->
+                        TextButton(onClick={detail=null;manageFolder=entry}) { Text("管理文件夹") }
+                    }
                     TextButton(onClick={ detail=null; classify(Uri.parse(f.uri)) }) { Text("分类此目录") }
-                    TextButton(onClick={ detail=null; duplicates(Uri.parse(f.uri)) }) { Text("查重此目录") }
                 }
                 f.parentUri?.let { dir -> TextButton(onClick = { if(global) locate(dir) else enter(dir); detail = null }) { Text("打开所在目录") } }
             }
@@ -371,12 +430,12 @@ internal fun FilesScreen(locate:(String)->Unit,positions: BrowsePositions, initi
                 }
             } else {
                 val options = when (dialog) {
-                    "类型" -> listOf("","文档","图片","视频","音频","压缩包","其他")
+                    "类型" -> listOf("","文档","图片","视频","音频","压缩包","HTML","JS","CSS","其他")
                     "排序" -> listOf("名称 ↑","名称 ↓","日期 ↓","日期 ↑","大小 ↓","大小 ↑")
                     "分类" -> listOf("") + labels
                     else -> labels
                 }
-                if (dialog == "指定分类") Text("为 ${chosen.size} 份文件保存分类。后续移动需另行确认。")
+                if (dialog == "指定分类") Text("先给 ${chosen.size} 份文件选择分类，下一步可以预览移动位置。")
                 options.forEach { option ->
                     TextButton(onClick = {
                         when (dialog) {
@@ -429,6 +488,9 @@ internal fun FileBadge(f: FileInfo) {
     val kind=remember(f.mimeType,f.name) { f.kind() }
     val (icon,tint)=remember(kind,f.name) {
         when(kind) {
+            "HTML" -> Icons.Rounded.Language to Accent.Coral
+            "JS" -> Icons.Rounded.Code to Accent.Gold
+            "CSS" -> Icons.Rounded.Palette to Accent.Blue
             "目录" -> Icons.Rounded.Folder to Accent.Gold
             "图片" -> Icons.Rounded.Image to Accent.Mint
             "视频" -> Icons.Rounded.Movie to Accent.Violet

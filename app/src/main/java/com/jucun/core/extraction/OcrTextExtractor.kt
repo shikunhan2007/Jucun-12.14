@@ -17,18 +17,18 @@ object OcrTextExtractor {
         )
     }
 
-    suspend fun extract(bitmap: Bitmap): String? {
+    suspend fun extract(bitmap: Bitmap): String? = recognize(bitmap, 0)?.takeIf { it.isNotBlank() }
+
+    // Empty means a readable image with no text. Null signals a recognition failure.
+    internal suspend fun recognize(bitmap: Bitmap, rotation: Int): String? {
         return suspendCancellableCoroutine { continuation ->
 
-            val image = InputImage.fromBitmap(bitmap, 0)
+            val image = InputImage.fromBitmap(bitmap, rotation)
 
             recognizer.process(image)
                 .addOnSuccessListener { result ->
                     if (continuation.isActive) {
-                        val text = result.text.trim()
-                        continuation.resume(
-                            text.takeIf { it.isNotBlank() }
-                        )
+                        continuation.resume(result.text.trim())
                     }
                 }
                 .addOnFailureListener { exception ->

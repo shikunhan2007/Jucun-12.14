@@ -1,5 +1,8 @@
 package com.jucun.core.scanner
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import com.jucun.core.ui.theme.*
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -25,14 +28,16 @@ private fun stamp(v: Long) = DateFormat.getDateTimeInstance(2,2).format(Date(v))
 
 @Composable
 internal fun GroupPreview(items: List<ArchivePreviewItem>, approved: Set<String>,enabled: Boolean,
-                          target: (String)->String, select: (Set<String>)->Unit) {
+                          target: (String)->String, modifier: Modifier, header: @Composable ()->Unit,
+                          select: (Set<String>)->Unit) {
     val groups = remember(items) { items.groupBy { it.targetCategory } }
     val selectable=remember(groups) { groups.mapValues { (_,rows) ->
         rows.filter { it.needsMove }.map { it.source }.toSet()
     } }
     var expanded by remember(items) { mutableStateOf(groups.keys.take(1).toSet()) }
-    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp),contentPadding = PaddingValues(12.dp)) {
+    Card(modifier=modifier,colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
+        LazyColumn(Modifier.fillMaxSize(),contentPadding = PaddingValues(12.dp)) {
+            item { Column(verticalArrangement=Arrangement.spacedBy(8.dp)) { header() } }
             groups.forEach { (label,rows) ->
                 val possible = selectable.getValue(label)
                 val count = possible.count { it in approved }
@@ -43,7 +48,8 @@ internal fun GroupPreview(items: List<ArchivePreviewItem>, approved: Set<String>
                         TextButton(modifier = Modifier.weight(1f),onClick = {
                             expanded = if (label in expanded) expanded - label else expanded + label
                         }) {
-                            Text(label,Modifier.weight(1f),fontWeight = FontWeight.Bold)
+                            Text((if(rows.firstOrNull()?.targetParentUri==null && count>0) "新建 · " else "已有 · ")+label,
+                                Modifier.weight(1f),fontWeight = FontWeight.Bold)
                             Text("$count / ${possible.size}  " + if (label in expanded) "收起" else "展开")
                         }
                     }
@@ -68,7 +74,7 @@ internal fun GroupPreview(items: List<ArchivePreviewItem>, approved: Set<String>
 
 @Composable
 internal fun MoveDialog(initial: List<MoveRequest>, previous: MoveBatch?, close: ()->Unit,
-    locate: (String)->Unit, changed: (List<Ticket>,Boolean)->Unit) {
+    locate: (String)->Unit,confirmed:Boolean=false, changed: (List<Ticket>,Boolean)->Unit) {
     val ctx = LocalContext.current
     val worker = remember { MoveService(ctx) }
     val scope = rememberCoroutineScope()
@@ -118,6 +124,8 @@ internal fun MoveDialog(initial: List<MoveRequest>, previous: MoveBatch?, close:
             } finally { busy = false }
         }
     }
+    // This instance is created by a click, never from saved state or a history preview.
+    LaunchedEffect(Unit) { if (confirmed && previous==null && initial.isNotEmpty()) confirm(false) }
     var suggesting by remember { mutableStateOf(false) }
     Dialog(onDismissRequest = { if (!busy) close() },properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxWidth(.94f).fillMaxHeight(.86f),shape = MaterialTheme.shapes.extraLarge) {
@@ -165,7 +173,7 @@ internal fun MoveDialog(initial: List<MoveRequest>, previous: MoveBatch?, close:
                             }
                         }
                         Button(onClick = { confirm(false) },modifier = Modifier.fillMaxWidth(),enabled = !suggesting && plan.isNotEmpty()) {
-                            Text("确认移动 ${plan.size} 份")
+                            Text("确认移动 ${plan.size} 份文件")
                         }
                     }
                     stage == "撤销" && now != null -> {
@@ -182,8 +190,7 @@ internal fun MoveDialog(initial: List<MoveRequest>, previous: MoveBatch?, close:
                     stage == "结果" && now != null -> {
                         val failures = remember(now) { now.failed.mapNotNull { it.request() } }
                         val pending = remember(now) { now.records.filter { it.operationType == "STOPPED" }.mapNotNull { it.request() } }
-                        val dirs = remember(now) { (now.records.filter { it.operationType == "MOVE_SUCCESS" }.mapNotNull { it.targetParentUri } +
-                            now.tickets.map { it.to }).distinct() }
+                        val dirs = remember(now) { now.tickets.map { it.to }.filterNot(::isBin).distinct() }
                         Surface(shape = MaterialTheme.shapes.large,color = MaterialTheme.colorScheme.primaryContainer) {
                             Text("成功 ${now.success}   ·   失败 ${now.failed.size}   ·   未执行 ${now.stopped}",
                                 Modifier.fillMaxWidth().padding(14.dp),style = MaterialTheme.typography.titleMedium)
@@ -199,8 +206,15 @@ internal fun MoveDialog(initial: List<MoveRequest>, previous: MoveBatch?, close:
                                 }) { Text("仅重试失败项（${failures.size}）") }
                                 if (pending.isNotEmpty()) OutlinedButton(onClick = { plan = pending; stage = "预览"; info = "" }) { Text("继续未执行项") }
                             }
+                            if(now.tickets.any { isBin(it.to) || isBin(it.from) }) item {
+                                Text("部分文件夹在回收站，请先恢复文件夹再撤销整理。",color=MaterialTheme.colorScheme.error)
+                            }
                             items(dirs) { dir ->
-                                TextButton(onClick = { close(); locate(dir) }) { Text("打开目标目录 · ${path(dir)}") }
+                                FilledTonalButton(modifier=Modifier.fillMaxWidth().padding(vertical=4.dp),onClick = { close(); locate(dir) }) {
+                                    Icon(Icons.Rounded.FolderOpen,null)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("打开与管理文件夹\n"+readablePlace(path(dir)),Modifier.weight(1f))
+                                }
                             }
                             item {
                                 if (now.tickets.any { it.moved.isBlank() || it.restoring }) Text("有中断记录，请核对后选择撤销。")
@@ -247,14 +261,16 @@ internal fun MoveHistory(locate: (String)->Unit,back: ()->Unit) {
         catch (e: Exception) { status = friendly(e) }
     }
     LazyColumn(Modifier.fillMaxSize(),contentPadding = PaddingValues(18.dp),verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { TextButton(onClick = back) { Text("返回") }; Text("整理历史",style = MaterialTheme.typography.headlineMedium) }
-        if (status.isNotBlank()) item { Text(status) }
+        item { SectionHeader("整理历史",back) }
+        if (status.isNotBlank()) item { BlockTitle(Icons.Rounded.History,Accent.Sky,status) }
         items(data,key = { it.id }) { b ->
             Card(onClick = { active = b },modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(18.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (b.id == "旧记录") b.id else stamp(b.time),style = MaterialTheme.typography.titleMedium)
-                    Text("成功 ${b.success}  ·  失败 ${b.failed.size}  ·  未执行 ${b.stopped}")
-                    val place = b.records.firstNotNullOfOrNull { it.targetParentUri } ?: b.tickets.firstOrNull()?.to
+                    BlockTitle(if(b.failed.isEmpty()) Icons.Rounded.FolderOpen else Icons.Rounded.ErrorOutline,
+                        if(b.failed.isEmpty()) Accent.Mint else Accent.Coral,
+                        if(b.id=="旧记录") b.id else stamp(b.time),
+                        "成功 ${b.success}  ·  失败 ${b.failed.size}  ·  未执行 ${b.stopped}")
+                    val place = b.tickets.firstOrNull()?.to ?: b.records.firstNotNullOfOrNull { it.targetParentUri }
                     if (place != null) Text(path(place),style = MaterialTheme.typography.bodySmall,maxLines = 2)
                     Text(if (b.tickets.isEmpty()) "查看明细  ›" else "可撤销 ${b.tickets.size} 份  ›",color = MaterialTheme.colorScheme.primary)
                 }

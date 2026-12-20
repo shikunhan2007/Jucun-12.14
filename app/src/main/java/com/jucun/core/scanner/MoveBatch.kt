@@ -29,18 +29,24 @@ internal fun freeName(name: String, taken: (String) -> Boolean): String {
 }
 
 internal data class MoveRequest(val file: FileInfo,val root: String,val fixed: Boolean,
-    val output: String = file.name, val retryBatch: String = "") {
+    val output: String = file.name, val retryBatch: String = "",
+    val folders: List<String> = if (fixed) emptyList() else listOf(file.category),
+    val home: Boolean = false) {
     val target get() = displayPath(Uri.parse(root)).trimEnd('/') +
-        (if (fixed) "" else "/${file.category}") + "/" + output
-    fun json() = JSONObject().put("root",root).put("fixed",fixed).put("output",output)
-        .put("category",file.category).put("hash",file.sha256).put("sub",file.subCategory).toString()
+        "/" + (folders + output).joinToString("/")
+    fun json() = JSONObject().put("home",home).put("root",root).put("fixed",fixed).put("output",output)
+        .put("folders",org.json.JSONArray(folders)).put("category",file.category).put("hash",file.sha256).put("sub",file.subCategory).toString()
 }
 
 internal fun ArchiveRecord.request(): MoveRequest? = runCatching {
     val d = JSONObject(requireNotNull(moveDetails))
+    val fixed = d.getBoolean("fixed")
+    val category = d.getString("category")
+    val parts = if(d.has("folders")) d.getJSONArray("folders").let { a -> List(a.length()) { a.getString(it) } }
+        else if(fixed) emptyList() else listOf(category)
     MoveRequest(FileInfo(originalUri,fileName,originalUri,originalParentUri,null,0,0,d.getString("category"),
         d.optString("sub"),sha256 = d.optString("hash"),classificationStatus = "CLASSIFIED"),
-        d.getString("root"),d.getBoolean("fixed"),d.getString("output"),batchId.orEmpty())
+        d.getString("root"),fixed,d.getString("output"),batchId.orEmpty(),checkedRoute(parts,category,fixed,d.optBoolean("home")),d.optBoolean("home"))
 }.getOrNull()
 
 internal data class MoveBatch(val id: String,val records: List<ArchiveRecord>,val tickets: List<Ticket>) {
@@ -79,6 +85,7 @@ internal class MoveService(private val ctx: Context) {
     private val docs = SafDocuments(ctx)
     private val dao = JucunDatabase.getDatabase(ctx).jucunDao()
 
+    private val catalog=FolderCatalog(ctx)
     private fun target(r: MoveRequest): String {
         val u = Uri.parse(r.root)
         val src = Uri.parse(r.file.uri)
@@ -86,17 +93,32 @@ internal class MoveService(private val ctx: Context) {
         val root = requireNotNull(docRoot(ctx,u)) { "目标目录已失效" }
         check(!isBin(root.uri.toString()) && root.isDirectory && root.canWrite()) { "目标目录不存在或不可写" }
         docs.checkWrite(root.uri.toString())
-        val name = r.file.category
-        check(validMoveName(name) && name != "未分类") { "分类目录名称无效" }
+        val parts = checkedRoute(r.folders,r.file.category,r.fixed,r.home)
         if (u.scheme == "file") {
             val base = checkedFile(ctx,u)
             val from = checkedFile(ctx,src)
             check(from.isFile) { "原文件已移动或不存在" }
             check(android.system.Os.stat(from.path).st_dev == android.system.Os.stat(base.path).st_dev) { "暂不支持跨存储卷移动" }
-            if (!r.fixed) checkedFile(ctx,Uri.fromFile(java.io.File(base,name)))
+            var path = base
+            for(name in parts) {
+                path=checkedFile(ctx,Uri.fromFile(java.io.File(path,name)))
+                // Only a successful exclusive mkdir confers management rights.
+                if (!path.exists()) {
+                    check(path.mkdir()) { "未能新建「$name」，请检查写权限或重名" }
+                    catalog.remember(Uri.fromFile(path).toString(),true)
+                }
+                check(path.isDirectory && path.canWrite()) { "「$name」不是可写的文件夹" }
+            }
+            return Uri.fromFile(path).toString().also { catalog.remember(it,false) }
         }
-        if (r.fixed) return root.uri.toString()
-        return ArchiveManager(listOf(name)).createCategoryFolders(root).getValue(name).uri.toString()
+        var dir = root
+        for (name in parts) {
+            dir = ArchiveManager(listOf(name)).createCategoryFolders(dir) { made ->
+                catalog.remember(made.uri.toString(),true)
+            }.getValue(name)
+        }
+        catalog.remember(dir.uri.toString(),false)
+        return dir.uri.toString()
     }
 
     suspend fun suggest(requests: List<MoveRequest>): List<MoveRequest> = withContext(Dispatchers.IO) {
@@ -105,7 +127,8 @@ internal class MoveService(private val ctx: Context) {
             currentCoroutineContext().ensureActive()
             runCatching {
                 val root = requireNotNull(docRoot(ctx,Uri.parse(r.root)))
-                val dest = if (r.fixed) root else root.findFile(r.file.category)
+                val dest = checkedRoute(r.folders,r.file.category,r.fixed,r.home)
+                    .fold<String,androidx.documentfile.provider.DocumentFile?>(root) { dir, part -> dir?.findFile(part) }
                 val used = reserved.getOrPut(r.target.substringBeforeLast('/').lowercase()) { mutableSetOf() }
                 fun taken(name: String) = name.lowercase() in used ||
                     (dest != null && docs.find(dest.uri.toString(),name) != null) ||
@@ -182,6 +205,7 @@ internal class MoveService(private val ctx: Context) {
             val done = mutableListOf<Ticket>()
             val errors = mutableListOf<String>()
             moveLock.withLock {
+                catalog.reconcile()
                 runItems(batch.tickets,stop,{ i,t -> progress(i,t.name) }) { t ->
                     withContext(NonCancellable) {
                         try {
