@@ -74,7 +74,7 @@ fun HomeScreen(
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.jucun_shield),null,Modifier.size(52.dp))
+                androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(R.drawable.jucun_home_round),null,Modifier.size(52.dp))
                 Text("矩存", Modifier.padding(start = 8.dp).weight(1f), style = t.headlineSmall, fontWeight = FontWeight.Bold)
                 FilledTonalIconButton(onClick = onOpenSettings,colors=IconButtonDefaults.filledTonalIconButtonColors(containerColor=c.surface,contentColor=c.onSurface)) { Icon(Icons.Rounded.Tune, "个性化设置") }
             }
